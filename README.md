@@ -161,16 +161,19 @@ cargo run --release --manifest-path core/Cargo.toml --example pictures -- /tmp/p
 
 ## Tests
 
-`scripts/build.sh` runs the core's tests, then the demo on invisible X11 displays with the scripts in `tests/`, by OpenGL and
-by Vulkan. What needs a desktop, such as dragging the window, runs on an invisible KWin of its own:
+`scripts/build.sh` runs the core's tests, then the demo on invisible desktops in the container, by OpenGL and by Vulkan: with
+the scripts in `tests/`, and with `tests/desktop.py`, which points, clicks and types as a person does to drag, resize and
+double click the window. That is on X11 with openbox, and on Wayland with sway.
+
+`tests/hidden-desktop.sh` runs any program on such a desktop, cut off from yours: it can't reach your screen, D-Bus, speakers,
+controllers or network.
 
 ```bash
-tests/hidden-desktop.sh wayland tests/desktop.py
+tests/hidden-desktop.sh x11 build/pogue-overlay-demo --script tests/keyboard.txt
 ```
 
-```bash
-tests/hidden-desktop.sh x11 tests/desktop.py
-```
+`x11` is Xvfb and `wayland` is headless gamescope. `windows` is sway, for windows that move; it only runs in a container.
+A nested KWin is never used: it can end the real session.
 
 ## What it costs
 
