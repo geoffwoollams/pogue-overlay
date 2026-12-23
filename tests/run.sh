@@ -32,7 +32,7 @@ for script in keyboard controller mouse; do run $script --vulkan $validate & don
 wait
 run touch --gl --fullscreen &
 run touch --vulkan --fullscreen $validate &
-# the README's example runs, and draws a bar
+# examples/minimal.c runs, and draws a bar
 LIBGL_ALWAYS_SOFTWARE=1 "$here/hidden-desktop.sh" x11 timeout 3 "$here/../build/minimal"
 [ $? = 124 ] && echo "ok      minimal" || { echo "FAILED  minimal"; touch "$out/failed"; }
 wait
