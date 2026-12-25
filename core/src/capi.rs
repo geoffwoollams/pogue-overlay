@@ -323,7 +323,12 @@ pub unsafe extern "C" fn pogue_overlay_next_action(overlay: *mut PogueOverlay, o
     let Some(held) = overlay.as_mut() else { return false };
     let action = match action {
         // after a bug the game mustn't stay as the menu left it
-        None if held.overlay.is_none() => match held.left.pop_front() {
+        None if held.overlay.is_none() => match std::iter::from_fn(|| held.left.pop_front()).find(|action| match action {
+            // (only for a menu the host knows of)
+            Action::SetPaused(_) => held.paused,
+            Action::MenuClosed => held.open,
+            _ => true,
+        }) {
             None if held.paused => Some(Action::SetPaused(false)),
             None if held.open => Some(Action::MenuClosed),
             action => action,
@@ -523,8 +528,11 @@ mod tests {
             let o = pogue_overlay_new(std::ptr::null());
             pogue_overlay_set_size(o, 1280, 720, 1.0);
             pogue_overlay_open(o);
+            pogue_overlay_close(o);
+            pogue_overlay_open(o);
             with(o, (), |_| panic!("on purpose"));
             assert!(!pogue_overlay_next_action(o, std::ptr::null_mut()));
+            assert_eq!(pogue_overlay_next_change(o), -1);
             pogue_overlay_free(o);
         }
     }
