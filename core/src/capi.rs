@@ -2,6 +2,7 @@
 
 use std::cell::Cell;
 use std::ffi::{c_char, c_void, CStr, CString};
+use std::io::Write;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
 
@@ -11,7 +12,12 @@ use crate::overlay::{Action, LayerId, Overlay, Source, Spot};
 use crate::settings::{self, Disconnect, Settings, Theme};
 
 /// The overlay a host holds; without one inside after a bug in it, when it does nothing.
-pub struct PogueOverlay(Option<Overlay>);
+pub struct PogueOverlay {
+    overlay: Option<Overlay>,
+    /// What the host was told last: that the menu is open, and that the game is paused.
+    open: bool,
+    paused: bool,
+}
 
 #[repr(C)]
 pub struct PogueOverlaySettings {
@@ -78,13 +84,14 @@ fn variable(name: &str) -> Option<String> {
 }
 
 fn to_stderr(line: &str) {
-    eprintln!("pogue-overlay: {line}");
+    // eprintln would panic if nobody reads it any more
+    let _ = writeln!(std::io::stderr(), "pogue-overlay: {line}");
 }
 
 /// Runs `f`, and after a bug in it takes the overlay away, so the game runs on.
 fn with<T>(overlay: *mut PogueOverlay, nothing: T, f: impl FnOnce(&mut Overlay) -> T) -> T {
     // SAFETY: the host passes null or what pogue_overlay_new returned, from one thread at a time.
-    let Some(PogueOverlay(slot)) = (unsafe { overlay.as_mut() }) else { return nothing };
+    let Some(PogueOverlay { overlay: slot, .. }) = (unsafe { overlay.as_mut() }) else { return nothing };
     let Some(inner) = slot.as_mut() else { return nothing };
     match catch_unwind(AssertUnwindSafe(|| f(inner))) {
         Ok(result) => result,
@@ -206,7 +213,7 @@ pub unsafe extern "C" fn pogue_overlay_new(given: *const PogueOverlaySettings) -
         }
     };
     match catch_unwind(AssertUnwindSafe(|| Overlay::new(settings, variable, log))) {
-        Ok(overlay) => Box::into_raw(Box::new(PogueOverlay(Some(overlay)))),
+        Ok(overlay) => Box::into_raw(Box::new(PogueOverlay { overlay: Some(overlay), open: false, paused: false })),
         Err(_) => std::ptr::null_mut(),
     }
 }
@@ -295,7 +302,21 @@ calls! {
 /// `overlay` is null or from pogue_overlay_new; `out` is null or points to an action to fill in.
 #[no_mangle]
 pub unsafe extern "C" fn pogue_overlay_next_action(overlay: *mut PogueOverlay, out: *mut PogueOverlayAction) -> bool {
-    let Some(action) = with(overlay, None, |o| o.next_action()) else { return false };
+    let action = with(overlay, None, |o| o.next_action());
+    let Some(held) = overlay.as_mut() else { return false };
+    let action = match action {
+        // after a bug the game mustn't stay as the menu left it
+        None if held.overlay.is_none() && held.paused => Some(Action::SetPaused(false)),
+        None if held.overlay.is_none() && held.open => Some(Action::MenuClosed),
+        action => action,
+    };
+    let Some(action) = action else { return false };
+    match action {
+        Action::MenuOpened => held.open = true,
+        Action::MenuClosed => held.open = false,
+        Action::SetPaused(on) => held.paused = on,
+        _ => {}
+    }
     let (kind, a, b, x, y) = match action {
         Action::MenuOpened => (1, 0, 0, 0.0, 0.0),
         Action::MenuClosed => (2, 0, 0, 0.0, 0.0),
@@ -444,6 +465,30 @@ mod tests {
             let none = std::ptr::null_mut();
             assert_eq!(pogue_overlay_pad(none, 0, 3, 0, 0), 3);
             pogue_overlay_free(none);
+        }
+    }
+
+    #[test]
+    fn the_game_goes_on_after_a_bug_while_it_is_paused() {
+        unsafe {
+            let o = pogue_overlay_new(std::ptr::null());
+            let next = || {
+                let mut action = std::mem::zeroed::<PogueOverlayAction>();
+                pogue_overlay_next_action(o, &mut action).then_some((action.kind, action.a))
+            };
+            pogue_overlay_set_size(o, 1280, 720, 1.0);
+            pogue_overlay_open(o);
+            assert_eq!([next(), next(), next()], [Some((1, 0)), Some((3, 1)), None]);
+            with(o, (), |_| panic!("on purpose"));
+            assert_eq!([next(), next(), next()], [Some((3, 0)), Some((2, 0)), None]);
+            pogue_overlay_free(o);
+            // the host was told nothing yet, so there is nothing to take back
+            let o = pogue_overlay_new(std::ptr::null());
+            pogue_overlay_set_size(o, 1280, 720, 1.0);
+            pogue_overlay_open(o);
+            with(o, (), |_| panic!("on purpose"));
+            assert!(!pogue_overlay_next_action(o, std::ptr::null_mut()));
+            pogue_overlay_free(o);
         }
     }
 
