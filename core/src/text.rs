@@ -412,11 +412,10 @@ impl Fonts {
                     continue;
                 }
                 let first = px + glyph.left;
-                let line = canvas.row(y);
-                for (j, coverage) in row.iter().enumerate() {
-                    let x = first + j as i32;
-                    if *coverage > 0 && x >= 0 && (x as usize) < line.len() {
-                        line[x as usize] = over(colours[*coverage as usize], line[x as usize]);
+                let (hidden, first) = ((-first).max(0) as usize, first.max(0) as usize);
+                for (coverage, pixel) in row.iter().skip(hidden).zip(canvas.row(y).iter_mut().skip(first)) {
+                    if *coverage > 0 {
+                        *pixel = over(colours[*coverage as usize], *pixel);
                     }
                 }
             }

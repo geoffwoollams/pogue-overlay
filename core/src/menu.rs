@@ -481,7 +481,8 @@ impl Menu {
             let mut from = (self.drift * s - y as f32 * slope).rem_euclid(period) - period;
             while from < edge {
                 let (a, b) = (from.ceil().max(0.0) as usize, (from + thick).min(edge).ceil().max(0.0) as usize);
-                for pixel in row.iter_mut().take(b).skip(a) {
+                let b = b.min(row.len());
+                for pixel in row.get_mut(a..b).into_iter().flatten() {
                     *pixel = over(white, *pixel);
                 }
                 from += period;
