@@ -1320,10 +1320,11 @@ impl Overlay {
                 _ => (1.0, 1.0),
             };
             let whole = |c: &Canvas, changed: bool| if changed { Rect::new(0, 0, c.width, c.height) } else { Rect::new(0, 0, 0, 0) };
-            let changed = menu.dirty;
-            if changed {
-                menu.draw(&self.state, &self.pictures, &self.catalogue, &mut self.fonts, &self.time_shown);
-            }
+            let changed = if menu.dirty {
+                menu.draw(&self.state, &self.pictures, &self.catalogue, &mut self.fonts, &self.time_shown)
+            } else {
+                Rect::new(0, 0, 0, 0)
+            };
             let new_tint = std::mem::take(&mut menu.tint_is_new);
             let away = ((1.0 - amount) * menu.layout.panel_width() as f32) as i32;
             layers.push(Layer {
@@ -1342,7 +1343,7 @@ impl Overlay {
                 y: picture.top,
                 width: menu.panel.width,
                 height: menu.panel.height,
-                changed: whole(&menu.panel, changed),
+                changed,
                 canvas: &menu.panel,
                 opacity,
             });
@@ -1924,5 +1925,43 @@ mod tests {
         assert!(h.o.layers().iter().all(|l| l.changed.right == 0));
         h.o.set_host_item(HostItem { disabled: true, ..item() });
         assert!(h.o.layers().iter().any(|l| l.changed.right > 0));
+    }
+
+    /// What a host is told has changed is all it has to copy.
+    #[test]
+    fn nothing_changes_outside_of_what_is_told() {
+        let mut h = host();
+        h.o.set_state_slots(12);
+        h.o.set_battery(Some((50, false)));
+        let mut copy: Vec<u32> = Vec::new();
+        let mut generation = 0;
+        let mut look = |h: &mut Host| {
+            let layers = h.o.layers();
+            let l = layers.iter().find(|l| l.id == LayerId::Panel).unwrap();
+            let c = l.changed;
+            if l.canvas.generation != generation {
+                assert_eq!(c, Rect::new(0, 0, l.canvas.width, l.canvas.height));
+                (generation, copy) = (l.canvas.generation, vec![0; l.canvas.pixels.len()]);
+            }
+            for y in c.top..c.bottom {
+                let row = y as usize * l.canvas.width as usize;
+                let part = row + c.left as usize..row + c.right as usize;
+                copy[part.clone()].copy_from_slice(&l.canvas.pixels[part]);
+            }
+            assert!(copy == l.canvas.pixels);
+        };
+        h.o.open();
+        look(&mut h);
+        for code in [key::DOWN, key::DOWN, key::ENTER, key::UP, key::UP] {
+            h.run(70);
+            h.press(code);
+            look(&mut h);
+        }
+        for (width, height, scale) in [(500, 900, 1.0), (1920, 1080, 1.5), (320, 200, 1.0)] {
+            h.o.set_size(width, height, scale);
+            look(&mut h);
+            h.run(70);
+            look(&mut h);
+        }
     }
 }

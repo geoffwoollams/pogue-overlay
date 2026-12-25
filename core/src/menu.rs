@@ -187,6 +187,8 @@ pub struct Menu {
     pub tint: Canvas,
     pub dirty: bool,
     pub tint_is_new: bool,
+    /// Whether the panel beside its edge is as in `background`. Nothing is drawn there, but a very long text can reach it.
+    beside_is_plain: bool,
 }
 
 impl Menu {
@@ -205,6 +207,7 @@ impl Menu {
             tint: tint(&layout),
             dirty: true,
             tint_is_new: true,
+            beside_is_plain: false,
         };
         menu.build(state, catalogue, clock);
         menu
@@ -217,6 +220,7 @@ impl Menu {
             self.panel = Canvas::new(layout.panel_width(), layout.height);
             self.tint = tint(&layout);
             self.tint_is_new = true;
+            self.beside_is_plain = false;
             self.dirty = true;
         }
     }
@@ -372,7 +376,8 @@ impl Menu {
         }
     }
 
-    pub fn draw(&mut self, state: &State, pictures: &Pictures, catalogue: &Catalogue, fonts: &mut Fonts, time: &str) {
+    /// Draws the panel, and returns the part of it that may have changed: the lines beside its edge stay as they are.
+    pub fn draw(&mut self, state: &State, pictures: &Pictures, catalogue: &Catalogue, fonts: &mut Fonts, time: &str) -> Rect {
         let l = self.layout;
         let s = l.s;
         self.panel.pixels.copy_from_slice(&self.background.pixels);
@@ -468,6 +473,13 @@ impl Menu {
         }
         self.draw_hints(state, catalogue, fonts);
         self.dirty = false;
+        let (width, height) = (self.panel.width, self.panel.height);
+        let edge = (l.edge(0.0).ceil() as i32 + 1).min(width);
+        let (drawn, before) = (self.panel.pixels.chunks_exact(width as usize), self.background.pixels.chunks_exact(width as usize));
+        let plain = drawn.zip(before).all(|(a, b)| a[edge as usize..] == b[edge as usize..]);
+        let changed = Rect::new(0, 0, if plain && self.beside_is_plain { edge } else { width }, height);
+        self.beside_is_plain = plain;
+        changed
     }
 
     /// The panel's faint diagonal stripes, 20 degrees off upright, moved along by `drift`.
