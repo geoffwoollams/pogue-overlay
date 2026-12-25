@@ -203,7 +203,7 @@ fn around(cx: f32, cy: f32, r: f32) -> Rect {
 }
 
 /// A picture: a game's icon, a launcher's logo. Premultiplied ARGB.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Picture {
     pub width: i32,
     pub height: i32,

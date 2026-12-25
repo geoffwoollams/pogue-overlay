@@ -57,7 +57,7 @@ pub struct Item {
 }
 
 /// An item of the host's own.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct HostItem {
     pub id: u32,
     pub text: String,

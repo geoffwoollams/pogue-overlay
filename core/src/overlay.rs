@@ -1,6 +1,7 @@
 //! The whole overlay: takes a host's events, keeps the menu's and the bar's from the game, and says what the host has to
 //! do. The rules for controllers and for Steam's keys are wine-pogue's (programs/pogueoverlay/main.c, LGPL-3.0-or-later).
 
+use std::borrow::Cow;
 use std::collections::{BTreeSet, VecDeque};
 use std::path::PathBuf;
 
@@ -95,6 +96,17 @@ pub enum Source {
     Picture(Picture),
 }
 
+impl Source {
+    /// Surely the same: what is in a file may have changed.
+    fn is(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::None, Self::None) => true,
+            (Self::Picture(a), Self::Picture(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
 struct Pad {
     id: u32,
     buttons: u32,
@@ -159,6 +171,21 @@ pub enum Spot {
 
 type Log = Box<dyn Fn(&str)>;
 
+/// The picture of `source`, which is none from then on if it can't be read.
+fn load<'a>(source: &'a mut Source, log: &Log) -> Option<Cow<'a, Picture>> {
+    if let Source::File(path) = &*source {
+        match Picture::load(path) {
+            Ok(picture) => return Some(Cow::Owned(picture)),
+            Err(e) => log(&format!("can't read the picture {}: {e}", path.display())),
+        }
+        *source = Source::None;
+    }
+    match source {
+        Source::Picture(picture) => Some(Cow::Borrowed(picture)),
+        _ => None,
+    }
+}
+
 pub struct Overlay {
     settings: Settings,
     log: Log,
@@ -178,6 +205,8 @@ pub struct Overlay {
     logo: Source,
     gamerpic: Source,
     pictures: Pictures,
+    /// The sizes `pictures` were made for. They stay while the menu is closed, or each opening would read the files again.
+    pictures_for: Option<[i32; 4]>,
     menu: Option<Menu>,
     phase: Phase,
     bar: Option<Bar>,
@@ -250,6 +279,7 @@ impl Overlay {
             logo: file(&settings.logo),
             gamerpic: file(&settings.gamerpic),
             pictures: Pictures { logo: None, icon: None, gamer: None },
+            pictures_for: None,
             menu: None,
             phase: Phase::Closed,
             bar: settings.bar.then(|| Bar::new(settings.menu)),
@@ -306,11 +336,11 @@ impl Overlay {
         let (width, height) = (width.clamp(0, 16384), height.clamp(0, 16384));
         if let Some(bar) = &mut self.bar {
             if (bar.scale, bar.width) != (scale, width) {
-                let rescaled = bar.scale != scale;
+                let fit = bar.scale != scale || bar.icon.is_none();
                 bar.scale = scale;
                 bar.width = width;
                 bar.redraw();
-                if rescaled {
+                if fit {
                     self.fit_bar_icon();
                 }
             }
@@ -365,10 +395,11 @@ impl Overlay {
             Theme::Auto => self.system_dark,
             theme => theme == Theme::Dark,
         };
-        let (title, inactive) = (self.state.title.clone(), !self.focus);
+        let (title, inactive) = (&self.state.title, !self.focus);
         if let Some(bar) = &mut self.bar {
-            if (bar.dark, bar.inactive, &bar.title) != (dark, inactive, &title) {
-                (bar.dark, bar.inactive, bar.title) = (dark, inactive, title);
+            if (bar.dark, bar.inactive, &bar.title) != (dark, inactive, title) {
+                (bar.dark, bar.inactive) = (dark, inactive);
+                bar.title.clone_from(title);
                 bar.redraw();
             }
         }
@@ -409,76 +440,68 @@ impl Overlay {
 
     // ---- what the menu shows
 
-    fn load(&mut self, which: fn(&mut Self) -> &mut Source) -> Option<Picture> {
-        match std::mem::take(which(self)) {
-            Source::None => None,
-            Source::File(path) => match Picture::load(&path) {
-                Ok(picture) => {
-                    *which(self) = Source::File(path);
-                    Some(picture)
-                }
-                Err(e) => {
-                    (self.log)(&format!("can't read the picture {}: {e}", path.display()));
-                    None
-                }
-            },
-            Source::Picture(picture) => {
-                *which(self) = Source::Picture(picture.clone());
-                Some(picture)
-            }
-        }
-    }
-
     fn fit_bar_icon(&mut self) {
-        if self.bar.is_none() {
-            return;
-        }
-        let icon = self.load(|o| &mut o.icon);
-        if let Some(bar) = &mut self.bar {
-            let size = (20.0 * bar.scale) as i32;
-            bar.icon = icon.map(|i| i.fitted(size, size));
-            bar.redraw();
-        }
+        let Some(bar) = &mut self.bar else { return };
+        let size = (20.0 * bar.scale) as i32;
+        bar.icon = load(&mut self.icon, &self.log).map(|i| i.fitted(size, size));
+        bar.redraw();
     }
 
     fn fit_pictures(&mut self) {
-        let s = Layout::new(self.width, self.picture_rect().bottom - self.picture_rect().top).s;
-        let unit = |v: f32| ((v * s) as i32).max(1);
-        let icon = self.load(|o| &mut o.icon);
-        let logo = self.load(|o| &mut o.logo);
-        let gamer = self.load(|o| &mut o.gamerpic);
-        let small = icon.as_ref().filter(|_| logo.is_some()).map(|i| i.fitted(unit(30.0), unit(30.0)));
+        let s = self.layout().s;
+        let sizes = [340.0, 132.0, 30.0, 26.0].map(|v| ((v * s) as i32).max(1));
+        if self.pictures_for.replace(sizes) == Some(sizes) {
+            return;
+        }
+        let [width, height, small, player] = sizes;
+        let icon = load(&mut self.icon, &self.log);
+        let logo = load(&mut self.logo, &self.log);
+        let gamer = load(&mut self.gamerpic, &self.log);
         self.pictures = Pictures {
-            logo: logo.or(icon).map(|l| l.fitted(unit(340.0), unit(132.0))),
-            icon: small,
-            gamer: gamer.map(|g| g.fitted(unit(26.0), unit(26.0))),
+            icon: icon.as_ref().filter(|_| logo.is_some()).map(|i| i.fitted(small, small)),
+            logo: logo.or(icon).map(|l| l.fitted(width, height)),
+            gamer: gamer.map(|g| g.fitted(player, player)),
         };
     }
 
     pub fn set_title(&mut self, title: &str) {
+        if self.state.title == title {
+            return;
+        }
         self.state.title = title.to_string();
         self.bar_changed();
         self.redraw();
     }
 
     pub fn set_icon(&mut self, icon: Source) {
+        if self.icon.is(&icon) {
+            return;
+        }
         self.icon = icon;
         self.fit_bar_icon();
         self.pictures_changed();
     }
 
     pub fn set_logo(&mut self, logo: Source) {
+        if self.logo.is(&logo) {
+            return;
+        }
         self.logo = logo;
         self.pictures_changed();
     }
 
     pub fn set_gamer(&mut self, tag: &str, picture: Source) {
+        if self.state.gamertag == tag && self.gamerpic.is(&picture) {
+            return;
+        }
         self.state.gamertag = tag.to_string();
         self.gamerpic = picture;
         self.pictures_changed();
     }
 
     fn pictures_changed(&mut self) {
+        self.pictures_for = None;
+        self.pictures = Pictures { logo: None, icon: None, gamer: None };
         if self.menu.is_some() {
             self.fit_pictures();
             self.redraw();
@@ -487,14 +510,18 @@ impl Overlay {
 
     /// How many states the host can save; 0: none, and no such items.
     pub fn set_state_slots(&mut self, count: usize) {
-        self.state.slots.resize(count.min(100), 0);
-        self.rebuild();
+        let count = count.min(100);
+        if count != self.state.slots.len() {
+            self.state.slots.resize(count, 0);
+            self.rebuild();
+        }
     }
 
     /// When a slot was saved, in seconds since 1970; 0: it is empty.
     pub fn set_slot(&mut self, slot: usize, saved: i64) {
-        if let Some(s) = self.state.slots.get_mut(slot) {
-            *s = saved.max(0);
+        let saved = saved.max(0);
+        if let Some(s) = self.state.slots.get_mut(slot).filter(|s| **s != saved) {
+            *s = saved;
             self.rebuild();
         }
     }
@@ -538,8 +565,10 @@ impl Overlay {
     }
 
     pub fn set_screenshot(&mut self, can: bool) {
-        self.state.screenshot = can;
-        self.rebuild();
+        if can != self.state.screenshot {
+            self.state.screenshot = can;
+            self.rebuild();
+        }
     }
 
     pub fn set_battery(&mut self, battery: Option<(u32, bool)>) {
@@ -550,8 +579,10 @@ impl Overlay {
     }
 
     pub fn set_time(&mut self, time: Option<&str>) {
-        self.state.time = time.map(str::to_string);
-        self.time_checked = 0;
+        if time != self.state.time.as_deref() {
+            self.state.time = time.map(str::to_string);
+            self.time_checked = 0;
+        }
     }
 
     pub fn set_pad_style(&mut self, style: PadStyle) {
@@ -564,6 +595,7 @@ impl Overlay {
     /// Adds an item of the host's before Volume, or changes it.
     pub fn set_host_item(&mut self, item: HostItem) {
         match self.state.host_items.iter_mut().find(|i| i.id == item.id) {
+            Some(old) if *old == item => return,
             Some(old) => *old = item,
             None => self.state.host_items.push(item),
         }
@@ -673,7 +705,6 @@ impl Overlay {
     fn closed(&mut self) {
         self.phase = Phase::Closed;
         self.menu = None;
-        self.pictures = Pictures { logo: None, icon: None, gamer: None };
         self.fonts.forget();
     }
 
@@ -1825,5 +1856,73 @@ mod tests {
         o.open();
         assert_eq!(lines.borrow().len(), 1, "{:?}", lines.borrow());
         assert!(lines.borrow()[0].contains("/nowhere/logo.png"));
+    }
+
+    /// A picture of one colour, in a file of its own.
+    fn picture_file(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("pogue-overlay-{name}-{}.png", std::process::id()));
+        let mut encoder = png::Encoder::new(std::fs::File::create(&path).unwrap(), 64, 64);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.write_header().unwrap().write_image_data(&[200; 64 * 64 * 4]).unwrap();
+        path
+    }
+
+    #[test]
+    fn the_bar_has_the_icon_at_every_scale() {
+        let file = picture_file("bar-icon");
+        for scale in [1.0, 1.5, 2.0] {
+            let mut h = host_with(|s| s.icon = Some(file.clone()));
+            h.o.set_size(1280, 752, scale);
+            let icon = h.o.bar.as_ref().unwrap().icon.as_ref().map(|i| i.width);
+            assert_eq!(icon, Some((20.0 * scale) as i32), "at {scale}");
+        }
+        std::fs::remove_file(&file).unwrap();
+    }
+
+    #[test]
+    fn pictures_are_read_once_for_one_size() {
+        let file = picture_file("menu-icon");
+        let mut h = host_with(|s| (s.icon, s.bar) = (Some(file.clone()), false));
+        h.open();
+        assert!(h.o.pictures.logo.is_some());
+        h.o.close();
+        h.run(300);
+        // (it can't be read again)
+        std::fs::remove_file(&file).unwrap();
+        h.open();
+        assert!(h.o.pictures.logo.is_some());
+        h.o.set_icon(Source::Picture(Picture { width: 1, height: 2, pixels: vec![0; 2] }));
+        assert_eq!(h.o.pictures.logo.as_ref().map(|l| l.height / l.width), Some(2));
+        h.o.close();
+        h.run(300);
+        h.o.set_icon(Source::None);
+        h.open();
+        assert!(h.o.pictures.logo.is_none());
+    }
+
+    #[test]
+    fn being_told_the_same_again_draws_nothing() {
+        let mut h = host();
+        let item = || HostItem { id: 7, text: "Change Disc".into(), choices: vec!["Disc 1".into()], ..Default::default() };
+        let tell = |h: &mut Host| {
+            h.o.set_title("Crash");
+            h.o.set_gamer("Player", Source::None);
+            h.o.set_state_slots(3);
+            h.o.set_slot(1, 1_700_000_000);
+            h.o.set_volume(Some(50));
+            h.o.set_screenshot(true);
+            h.o.set_battery(Some((50, false)));
+            h.o.set_host_item(item());
+            h.o.set_size(1280, 752, 1.0);
+            h.o.set_window_state(false, false, true);
+            h.o.set_system_dark(true);
+        };
+        tell(&mut h);
+        h.open();
+        h.o.layers();
+        tell(&mut h);
+        assert!(h.o.layers().iter().all(|l| l.changed.right == 0));
+        h.o.set_host_item(HostItem { disabled: true, ..item() });
+        assert!(h.o.layers().iter().any(|l| l.changed.right > 0));
     }
 }
