@@ -1954,9 +1954,22 @@ mod tests {
                 copy[part.clone()].copy_from_slice(&l.canvas.pixels[part]);
             }
             assert!(copy == l.canvas.pixels);
+            c.right < l.canvas.width
         };
         h.o.open();
-        look(&mut h);
+        assert!(!look(&mut h), "a new picture");
+        h.run(70);
+        assert!(look(&mut h), "only what is drawn");
+        // something that reaches past the edge has to come and go
+        let logo = |width| Some(Picture { width, height: 4, pixels: vec![0xffff_ffff; width as usize * 4] });
+        h.o.pictures.logo = logo(3000);
+        for all in [true, true, false] {
+            h.o.menu.as_mut().unwrap().dirty = true;
+            assert_eq!(look(&mut h), !all);
+            if h.o.pictures.logo.as_ref().unwrap().width == 3000 {
+                h.o.pictures.logo = logo(30);
+            }
+        }
         for code in [key::DOWN, key::DOWN, key::ENTER, key::UP, key::UP] {
             h.run(70);
             h.press(code);
