@@ -243,7 +243,13 @@ void pogue_overlay_vulkan_prepare(PogueOverlayVulkan *vk, PogueOverlay *overlay,
         }
         need += (VkDeviceSize)l->changed_width * l->changed_height * 4;
     }
-    if (!need || !make_staging(vk, staging, need)) return;
+    if (!need)
+    {
+        /* the menu's was much larger than the bar needs */
+        if (staging->buffer && !used[POGUE_OVERLAY_LAYER_PANEL]) free_staging(vk, staging);
+        return;
+    }
+    if (!make_staging(vk, staging, need)) return;
     for (i = 0; i < vk->count; i++)
     {
         const PogueOverlayLayer *l = &vk->layers[i];
