@@ -1726,6 +1726,10 @@ mod tests {
         h.o.finger_up(1, x, y - 200.0, false);
         assert!(h.actions().is_empty(), "a drag chooses nothing");
         h.at("Slot 9");
+        h.o.finger_down(1, x, y);
+        h.o.finger_moved(1, x, -1e30);
+        h.o.finger_up(1, x, -1e30, false);
+        h.at("Slot 12");
         h.o.close();
         h.o.set_window_state(true, false, true);
         h.run(300);

@@ -324,7 +324,7 @@ impl Menu {
     /// Moves a long list by `rows`, as a finger does.
     pub fn scroll(&mut self, rows: i32) {
         let most = self.items.len() - self.rows();
-        self.first = (self.first as i32 + rows).clamp(0, most as i32) as usize;
+        self.first = (self.first as i32).saturating_add(rows).clamp(0, most as i32) as usize;
         self.selected = self.selected.clamp(self.first, self.first + self.rows() - 1);
         self.hover = None;
         self.dirty = true;
