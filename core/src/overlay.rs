@@ -328,6 +328,11 @@ impl Overlay {
         self.actions.pop_front()
     }
 
+    /// All of them, for when nothing else of the overlay can be used any more.
+    pub(crate) fn take_actions(&mut self) -> VecDeque<Action> {
+        std::mem::take(&mut self.actions)
+    }
+
     // ---- the window
 
     /// The window's size in pixels, and the display's scale.
