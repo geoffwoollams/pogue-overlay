@@ -96,7 +96,16 @@ pub enum Source {
     Picture(Picture),
 }
 
+/// When a file was last written, and its size.
+type Written = Option<(std::time::SystemTime, u64)>;
+
 impl Source {
+    fn written(&self) -> Written {
+        let Self::File(path) = self else { return None };
+        let about = std::fs::metadata(path).ok()?;
+        Some((about.modified().ok()?, about.len()))
+    }
+
     /// Surely the same: what is in a file may have changed.
     fn is(&self, other: &Self) -> bool {
         match (self, other) {
@@ -205,8 +214,9 @@ pub struct Overlay {
     logo: Source,
     gamerpic: Source,
     pictures: Pictures,
-    /// The sizes `pictures` were made for. They stay while the menu is closed, or each opening would read the files again.
-    pictures_for: Option<[i32; 4]>,
+    /// The sizes and files `pictures` were made for. They stay while the menu is closed, or each opening would read the
+    /// files again.
+    pictures_for: Option<([i32; 4], [Written; 3])>,
     menu: Option<Menu>,
     phase: Phase,
     bar: Option<Bar>,
@@ -455,9 +465,11 @@ impl Overlay {
     fn fit_pictures(&mut self) {
         let s = self.layout().s;
         let sizes = [340.0, 132.0, 30.0, 26.0].map(|v| ((v * s) as i32).max(1));
-        if self.pictures_for.replace(sizes) == Some(sizes) {
+        let made_for = Some((sizes, [&self.icon, &self.logo, &self.gamerpic].map(Source::written)));
+        if self.pictures_for == made_for {
             return;
         }
+        self.pictures_for = made_for;
         let [width, height, small, player] = sizes;
         let icon = load(&mut self.icon, &self.log);
         let logo = load(&mut self.logo, &self.log);
@@ -1893,10 +1905,21 @@ mod tests {
         assert!(h.o.pictures.logo.is_some());
         h.o.close();
         h.run(300);
-        // (it can't be read again)
-        std::fs::remove_file(&file).unwrap();
+        // (it can't be read again, but looks as it did)
+        let (written, size) = Source::File(file.clone()).written().unwrap();
+        std::fs::write(&file, vec![0; size as usize]).unwrap();
+        std::fs::File::options().write(true).open(&file).unwrap().set_modified(written).unwrap();
         h.open();
         assert!(h.o.pictures.logo.is_some());
+        h.o.close();
+        h.run(300);
+        // another picture in its place is read the next time
+        let mut encoder = png::Encoder::new(std::fs::File::create(&file).unwrap(), 16, 64);
+        encoder.set_color(png::ColorType::Rgba);
+        encoder.write_header().unwrap().write_image_data(&[90; 16 * 64 * 4]).unwrap();
+        h.open();
+        assert_eq!(h.o.pictures.logo.as_ref().map(|l| l.height / l.width), Some(4));
+        std::fs::remove_file(&file).unwrap();
         h.o.set_icon(Source::Picture(Picture { width: 1, height: 2, pixels: vec![0; 2] }));
         assert_eq!(h.o.pictures.logo.as_ref().map(|l| l.height / l.width), Some(2));
         h.o.close();
@@ -1911,7 +1934,7 @@ mod tests {
         let mut h = host();
         let item = || HostItem { id: 7, text: "Change Disc".into(), choices: vec!["Disc 1".into()], ..Default::default() };
         let tell = |h: &mut Host| {
-            h.o.set_title("Crash");
+            h.o.set_title("A Game");
             h.o.set_gamer("Player", Source::None);
             h.o.set_state_slots(3);
             h.o.set_slot(1, 1_700_000_000);
