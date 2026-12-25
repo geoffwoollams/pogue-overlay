@@ -242,7 +242,7 @@ impl Overlay {
                 battery: None,
                 time: None,
                 gamertag: settings.gamertag.clone(),
-                minutes: None,
+                left: None,
                 colour: settings.colour,
                 pad_style: PadStyle::Xbox,
             },
@@ -1148,9 +1148,9 @@ impl Overlay {
             self.time_shown = time;
             self.redraw();
         }
-        let minutes = self.settings.time_left.as_ref().and_then(|f| crate::clock::minutes_left(f));
-        if minutes != self.state.minutes {
-            self.state.minutes = minutes;
+        let left = self.settings.time_left.as_ref().and_then(|f| crate::clock::time_left(f));
+        if left != self.state.left {
+            self.state.left = left;
             self.redraw();
         }
     }
@@ -1363,14 +1363,17 @@ mod tests {
         let mut h = host_with(|s| s.time_left = Some(f.clone()));
         h.o.open();
         h.run(1500);
-        assert_eq!(h.o.state.minutes, None);
+        assert_eq!(h.o.state.left, None);
         // (more time is given while it is open)
         std::fs::write(&f, "1").unwrap();
         h.run(1500);
-        assert_eq!(h.o.state.minutes, Some(0));
+        assert_eq!(h.o.state.left, Some(crate::clock::Left::Minutes(0)));
+        std::fs::write(&f, "unlimited").unwrap();
+        h.run(1500);
+        assert_eq!(h.o.state.left, Some(crate::clock::Left::Unlimited));
         std::fs::remove_file(&f).unwrap();
         h.run(1500);
-        assert_eq!(h.o.state.minutes, None);
+        assert_eq!(h.o.state.left, None);
     }
 
     impl Host {

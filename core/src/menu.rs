@@ -1,7 +1,7 @@
 //! The in-game menu: its pages, and how they are drawn. Sizes are in units of 1/720 of the picture's height, as in
 //! wine-pogue's (programs/pogueoverlay/main.c, LGPL-3.0-or-later), which the look, wording and timings are from.
 
-use crate::clock::Clock;
+use crate::clock::{Clock, Left};
 use crate::draw::{over, premultiply, Canvas, Picture, Point, Rect};
 use crate::i18n::Catalogue;
 use crate::text::{Align, Fonts, Style};
@@ -99,8 +99,8 @@ pub struct State {
     pub battery: Option<(u32, bool)>,
     pub time: Option<String>,
     pub gamertag: String,
-    /// The minutes the player has left, where somebody gives them.
-    pub minutes: Option<u64>,
+    /// How long the player may still play, where somebody gives them time.
+    pub left: Option<Left>,
     pub colour: u32,
     pub pad_style: PadStyle,
 }
@@ -579,9 +579,12 @@ fn draw_status(canvas: &mut Canvas, l: &Layout, state: &State, pictures: &Pictur
     fonts.draw(canvas, &line, x, cy, Align::Left, Style { size: 24.0 * s, bold: true, rgb: WHITE, alpha: 0.95 });
     x += line.width + 22.0 * s;
     let small = |alpha| Style { size: 17.0 * s, bold: false, rgb: WHITE, alpha };
-    if let Some(minutes) = state.minutes {
-        let rgb = if minutes <= 5 { 0xffb340 } else { WHITE };
-        let line = fonts.fit(&catalogue.with("{minutes} min left", "minutes", minutes), 19.0 * s, true, l.edge(cy) - 34.0 * s - x, false);
+    if let Some(left) = state.left {
+        let (rgb, text) = match left {
+            Left::Minutes(m) => (if m <= 5 { 0xffb340 } else { WHITE }, catalogue.with("{minutes} min left", "minutes", m)),
+            Left::Unlimited => (WHITE, catalogue.text("Unlimited").to_string()),
+        };
+        let line = fonts.fit(&text, 19.0 * s, true, l.edge(cy) - 34.0 * s - x, false);
         fonts.draw(canvas, &line, x, cy, Align::Left, Style { size: 19.0 * s, bold: true, rgb, alpha: 0.95 });
         x += line.width + 22.0 * s;
     }
