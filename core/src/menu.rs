@@ -420,7 +420,7 @@ impl Menu {
         } else if !title.is_empty() {
             let cy = box_top as f32 + box_height as f32 / 2.0;
             let room = l.edge(cy) - 40.0 * s - left as f32;
-            let line = fonts.fit(title, 48.0 * s, true, room, true);
+            let line = fonts.fit_name(title, 48.0 * s, true, room, true);
             fonts.draw(canvas, &line, left as f32, cy, Align::Left, style(48.0, true, WHITE, 1.0));
             named = true;
         }
@@ -441,7 +441,7 @@ impl Menu {
         let gap = 26.0 * s;
         let room = right - x - status_line.width - gap;
         if !named && !title.is_empty() && room > 110.0 * s {
-            let line = fonts.fit(title, 18.0 * s, false, room, false);
+            let line = fonts.fit_name(title, 18.0 * s, false, room, false);
             fonts.draw(canvas, &line, x, cy, Align::Left, grey);
             x += line.width;
             let dot = fonts.line("·", 18.0 * s, false);
@@ -669,7 +669,7 @@ fn draw_status(canvas: &mut Canvas, l: &Layout, state: &State, pictures: &Pictur
         x += size as f32 + 8.0 * s;
         let room = l.edge(cy) - 34.0 * s - x;
         if room > 30.0 * s {
-            let line = fonts.fit(&state.gamertag, 17.0 * s, false, room, false);
+            let line = fonts.fit_name(&state.gamertag, 17.0 * s, false, room, false);
             fonts.draw(canvas, &line, x, cy, Align::Left, small(0.9));
         }
     }

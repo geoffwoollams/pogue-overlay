@@ -61,7 +61,7 @@ pub struct Style {
     pub alpha: f32,
 }
 
-type LineKey = (String, u32, bool);
+type LineKey = (String, u32, bool, bool);
 
 pub struct Fonts {
     faces: Vec<Face>,
@@ -119,6 +119,29 @@ fn is_mark(c: char) -> bool {
 
 fn is_rtl(c: char) -> bool {
     matches!(c as u32, 0x590..=0x8ff | 0xfb1d..=0xfdff | 0xfe70..=0xfeff)
+}
+
+/// In a line that goes from right to left, what begins with a dot (".iso") or ends with a slash ("C:\\") keeps its own order:
+/// a mark no one sees goes beside it.
+fn keep_order(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for (i, word) in text.split(' ').enumerate() {
+        if i > 0 {
+            out.push(' ');
+        }
+        let open = word.len() - word.trim_start_matches(['"', '(', '[', '«', '“']).len();
+        let (before, rest) = word.split_at(open);
+        out.push_str(before);
+        let mut letters = rest.chars();
+        if letters.next() == Some('.') && letters.next().is_some_and(|c| c.is_ascii_alphanumeric()) {
+            out.push('\u{200e}');
+        }
+        out.push_str(rest);
+        if rest.starts_with(|c: char| c.is_ascii_alphabetic()) && rest.ends_with(['\\', '/']) {
+            out.push('\u{200e}');
+        }
+    }
+    out
 }
 
 impl Fonts {
@@ -316,13 +339,19 @@ impl Fonts {
         text.contains('…') || out.chars().any(|c| c != '…' && !c.is_whitespace())
     }
 
+    /// A line of the menu's own.
     pub fn line(&mut self, text: &str, size: f32, bold: bool) -> Rc<Line> {
+        self.line_of(text, size, bold, false)
+    }
+
+    /// `name`: the text isn't the menu's own (a game's title), so its own letters say which way it goes.
+    fn line_of(&mut self, text: &str, size: f32, bold: bool, name: bool) -> Rc<Line> {
         let size = (size * 16.0).round() / 16.0;
-        let key = (text.to_string(), size.to_bits(), bold);
+        let key = (text.to_string(), size.to_bits(), bold, name);
         if let Some(line) = self.lines.get(&key) {
             return line.clone();
         }
-        let line = Rc::new(self.shape(text, size, bold));
+        let line = Rc::new(self.shape(text, size, bold, name));
         if self.lines.len() >= MOST_LINES {
             self.lines.clear();
         }
@@ -330,8 +359,10 @@ impl Fonts {
         line
     }
 
-    fn shape(&mut self, text: &str, size: f32, bold: bool) -> Line {
-        let (text, faces) = self.choose(text, bold);
+    fn shape(&mut self, text: &str, size: f32, bold: bool, name: bool) -> Line {
+        // the menu's own texts go its way, whatever name they begin with
+        let own_way = self.rtl && !name && text.chars().any(is_rtl);
+        let (text, faces) = if own_way { self.choose(&keep_order(text), bold) } else { self.choose(text, bold) };
         let mut line = Line { glyphs: Vec::new(), size, width: 0.0 };
         if text.is_empty() {
             return line;
@@ -344,8 +375,7 @@ impl Fonts {
             last = if s == 0 { last } else { s };
             kinds.extend(std::iter::repeat_n((*face, last), c.len_utf8()));
         }
-        // a text in the menu's own writing goes its way, whatever name it begins with; others by their first letter
-        let way = (self.rtl && text.chars().any(is_rtl)).then(unicode_bidi::Level::rtl);
+        let way = own_way.then(unicode_bidi::Level::rtl);
         let bidi = unicode_bidi::BidiInfo::new(&text, way);
         let Some(paragraph) = bidi.paragraphs.first() else { return line };
         let (levels, runs) = bidi.visual_runs(paragraph, paragraph.range.clone());
@@ -394,7 +424,16 @@ impl Fonts {
 
     /// The text at `size`, smaller if it is wider than `room`, and cut with "…" if it still is.
     pub fn fit(&mut self, text: &str, size: f32, bold: bool, room: f32, may_shrink: bool) -> Rc<Line> {
-        let line = self.line(text, size, bold);
+        self.fit_of(text, size, bold, room, may_shrink, false)
+    }
+
+    /// As `fit`, for a name that isn't the menu's own text.
+    pub fn fit_name(&mut self, text: &str, size: f32, bold: bool, room: f32, may_shrink: bool) -> Rc<Line> {
+        self.fit_of(text, size, bold, room, may_shrink, true)
+    }
+
+    fn fit_of(&mut self, text: &str, size: f32, bold: bool, room: f32, may_shrink: bool, name: bool) -> Rc<Line> {
+        let line = self.line_of(text, size, bold, name);
         if line.width <= room || text.is_empty() {
             return line;
         }
@@ -402,20 +441,20 @@ impl Fonts {
         // down to a sixteenth, so that rounding the size doesn't make it wider again
         let smaller = (size * room / line.width * 16.0).floor() / 16.0;
         if may_shrink && smaller >= smallest {
-            return self.line(text, smaller, bold);
+            return self.line_of(text, smaller, bold, name);
         }
         let ends: Vec<usize> = text.char_indices().filter(|(i, c)| *i == 0 || !is_mark(*c)).map(|(i, _)| i).collect();
         let (mut low, mut high) = (0, ends.len());
         while low + 1 < high {
             let middle = (low + high) / 2;
             let cut = format!("{}…", text[..ends[middle]].trim_end());
-            if self.line(&cut, smallest, bold).width <= room {
+            if self.line_of(&cut, smallest, bold, name).width <= room {
                 low = middle;
             } else {
                 high = middle;
             }
         }
-        self.line(&format!("{}…", text[..ends[low]].trim_end()), smallest, bold)
+        self.line_of(&format!("{}…", text[..ends[low]].trim_end()), smallest, bold, name)
     }
 
     /// A line with its middle at `cy`; `x` is its left or right end, which on a mirrored canvas counts from the right.
@@ -730,6 +769,24 @@ mod tests {
         };
         // by its first letter the text goes to the right; in an Arabic menu it is Arabic's
         assert!(!first("ar", "7 Zip ملف") && first("en", "7 Zip ملف") && first("ar", "7 Zip"));
+    }
+
+    #[test]
+    fn names_go_by_their_own_letters_and_runs_keep_their_order() {
+        let mut f = fonts("ar");
+        let order = |line: &Line| line.glyphs.iter().map(|p| p.glyph).collect::<Vec<_>>();
+        let latin = order(&f.line("Doom", 20.0, false));
+        // the menu's own line: the name it begins with comes last, at the right
+        let own = f.line("Doom متوقفة", 20.0, false);
+        assert_eq!(order(&own)[own.glyphs.len() - 4..], latin);
+        // a title: at the left, where it begins
+        let name = f.fit_name("Doom متوقفة", 20.0, false, 1000.0, false);
+        assert_eq!(order(&name)[..4], latin);
+        for run in [".iso", "Ctrl+Alt+Del", "C:\\"] {
+            let alone = order(&f.line(run, 20.0, false));
+            let line = order(&f.line(&format!("ملف {run} متوقفة"), 20.0, false));
+            assert!(line.windows(alone.len()).any(|w| w == alone), "{run}");
+        }
     }
 
     #[test]
