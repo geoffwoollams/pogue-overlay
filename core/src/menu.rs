@@ -11,6 +11,10 @@ pub const SLIDE_OUT: u64 = 180;
 pub const FADE_IN: u64 = 96;
 /// The stripes move 8 units a second, 15 times a second.
 pub const DRIFT_STEP: u64 = 66;
+/// Without any input for this long they slow to a stop, and with the next they come up to speed again.
+pub const DRIFT_REST: u64 = 5 * 60 * 1000;
+pub const DRIFT_SLOWING: u64 = 2000;
+pub const DRIFT_STARTING: u64 = 1000;
 const WHITE: u32 = 0xffffff;
 /// More items than this scroll.
 const MOST_ROWS: usize = 8;

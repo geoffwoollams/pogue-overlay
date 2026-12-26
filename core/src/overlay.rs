@@ -224,6 +224,11 @@ pub struct Overlay {
     time_shown: String,
     time_checked: u64,
     drifted: u64,
+    /// How fast the stripes move, 0 to 1.
+    drift_speed: f32,
+    /// When the player last did something.
+    active_at: u64,
+    pointer: Option<(f32, f32)>,
     volume_before_mute: u32,
     /// A state being saved, or (true) loaded, and until when.
     busy: Option<(u32, bool, u64)>,
@@ -297,6 +302,9 @@ impl Overlay {
             time_shown: String::new(),
             time_checked: 0,
             drifted: 0,
+            drift_speed: 1.0,
+            active_at: 0,
+            pointer: None,
             volume_before_mute: 100,
             busy: None,
             keys_held: BTreeSet::new(),
@@ -696,6 +704,8 @@ impl Overlay {
         self.menu = Some(Menu::new(self.layout(), &self.state, &self.catalogue, &self.clock));
         self.phase = if self.settings.motion { Phase::Opening(self.now) } else { Phase::Open };
         self.drifted = self.now;
+        self.drift_speed = 1.0;
+        self.active_at = self.now;
         self.time_checked = 0;
         self.check_time();
     }
@@ -846,6 +856,7 @@ impl Overlay {
 
     /// Returns whether the key is the overlay's: the game must not see it then.
     pub fn key(&mut self, code: u32, down: bool, repeat: bool) -> bool {
+        self.active_at = self.now;
         if !down {
             self.keys_held.remove(&code);
             self.keys_stale.remove(&code);
@@ -957,6 +968,7 @@ impl Overlay {
         if light != self.pad_seen {
             self.pad_seen = light;
             self.pad_changed = Some(self.now);
+            self.active_at = self.now;
             // Steam typed these for it
             self.steam_keys.clear();
         }
@@ -1017,6 +1029,10 @@ impl Overlay {
 
     /// The pointer in the window, in pixels. Returns whether it is the overlay's.
     pub fn pointer_moved(&mut self, x: f32, y: f32) -> bool {
+        // some hosts tell where it is at every frame
+        if self.pointer.replace((x, y)) != Some((x, y)) {
+            self.active_at = self.now;
+        }
         // a drag begun in the game stays the game's, and doesn't bring the bar
         if self.mouse.iter().any(|m| m.1 == Holder::Game) {
             return false;
@@ -1049,6 +1065,7 @@ impl Overlay {
 
     /// A mouse button: 1 is the left, 3 the right.
     pub fn pointer_button(&mut self, button: u32, down: bool, x: f32, y: f32) -> bool {
+        self.active_at = self.now;
         let now = self.now;
         if down {
             let on_bar = match &mut self.bar {
@@ -1101,12 +1118,14 @@ impl Overlay {
     /// The wheel: up is more than 0.
     pub fn wheel(&mut self, up: f32) -> bool {
         if self.has_input() && up != 0.0 {
+            self.active_at = self.now;
             self.step(if up > 0.0 { -1 } else { 1 });
         }
         self.has_input()
     }
 
     pub fn finger_down(&mut self, id: u64, x: f32, y: f32) -> bool {
+        self.active_at = self.now;
         let now = self.now;
         let mut finger = Finger { id, holder: Holder::Game, y, moved: false, edge: false };
         if let Some(bar) = &mut self.bar {
@@ -1132,6 +1151,7 @@ impl Overlay {
     }
 
     pub fn finger_moved(&mut self, id: u64, x: f32, y: f32) -> bool {
+        self.active_at = self.now;
         let now = self.now;
         let row = 48.0 * self.layout().s;
         let Some(finger) = self.fingers.iter_mut().find(|f| f.id == id) else { return self.has_input() };
@@ -1164,6 +1184,7 @@ impl Overlay {
 
     /// `cancelled`: the desktop took it over, so it does nothing.
     pub fn finger_up(&mut self, id: u64, x: f32, y: f32, cancelled: bool) -> bool {
+        self.active_at = self.now;
         let now = self.now;
         let Some(at) = self.fingers.iter().position(|f| f.id == id) else { return self.has_input() };
         let finger = self.fingers.remove(at);
@@ -1244,18 +1265,29 @@ impl Overlay {
             self.check_time();
         }
         if self.drifting() && now - self.drifted >= menu::DRIFT_STEP {
-            let step = now - self.drifted;
+            // the time they stood still doesn't count
+            let step = if self.drift_speed == 0.0 { menu::DRIFT_STEP } else { now - self.drifted } as f32;
             self.drifted = now;
+            let before = self.drift_speed;
+            self.drift_speed = if self.is_idle() {
+                (before - step / menu::DRIFT_SLOWING as f32).max(0.0)
+            } else {
+                (before + step / menu::DRIFT_STARTING as f32).min(1.0)
+            };
             if let Some(menu) = &mut self.menu {
-                menu.drift = (menu.drift + 0.008 * step as f32) % 22.0;
+                menu.drift = (menu.drift + 0.008 * step * (before + self.drift_speed) / 2.0) % 22.0;
                 menu.dirty = true;
             }
         }
     }
 
-    /// The stripes move while the game doesn't.
+    /// The stripes move while the game doesn't, until the player has been away for a while.
     fn drifting(&self) -> bool {
-        self.state.paused && self.settings.motion && matches!(self.phase, Phase::Opening(_) | Phase::Open)
+        self.state.paused && self.settings.motion && self.has_input() && (self.drift_speed > 0.0 || !self.is_idle())
+    }
+
+    fn is_idle(&self) -> bool {
+        self.now - self.active_at >= menu::DRIFT_REST
     }
 
     /// Opens the menu if a controller that was there for a while is gone for a moment.
@@ -1843,6 +1875,80 @@ mod tests {
         h.o.close();
         h.run(200);
         assert!(h.o.is_at_rest() && h.o.layers().is_empty() && h.o.next_change().is_none());
+    }
+
+    #[test]
+    fn the_stripes_rest_while_nobody_is_there() {
+        let mut h = host();
+        h.open();
+        // how far they move in this time
+        let moved = |h: &mut Host, ms: u64| {
+            let (mut all, mut last) = (0.0, h.o.menu.as_ref().unwrap().drift);
+            for _ in 0..ms / 10 {
+                h.run(10);
+                let drift = h.o.menu.as_ref().unwrap().drift;
+                all += (drift - last).rem_euclid(22.0);
+                last = drift;
+            }
+            all
+        };
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1.2, "{a}, not {b}");
+        let rest = |h: &mut Host| {
+            h.run(menu::DRIFT_REST + 3000);
+            assert_eq!(moved(h, 5000), 0.0);
+        };
+        h.press(key::DOWN);
+        h.run(menu::DRIFT_REST - 2000);
+        near(moved(&mut h, 1000), 8.0);
+        h.run(1000);
+        // half as far as at full speed, each half second slower than the one before
+        let slower: Vec<f32> = (0..4).map(|_| moved(&mut h, 500)).collect();
+        near(slower.iter().sum(), 8.0);
+        assert!(slower.windows(2).all(|w| w[0] > w[1]), "{slower:?}");
+        h.run(200);
+        assert_eq!(moved(&mut h, 5000), 0.0);
+        // nothing but the clock wakes the host, and nothing is drawn
+        let drawn = |h: &mut Host| h.o.layers().iter().any(|l| l.changed.right > 0);
+        h.o.set_time(Some("12:00"));
+        h.run(1000);
+        assert!(drawn(&mut h));
+        h.run(500);
+        assert!(!drawn(&mut h));
+        assert!(h.o.next_change().unwrap() > 66);
+        // where the pointer is, told again, and a stick that isn't quite still are nobody
+        h.o.pointer_moved(600.0, 300.0);
+        rest(&mut h);
+        h.o.pointer_moved(600.0, 300.0);
+        h.o.pad(1, 0, 900, -700);
+        assert_eq!(moved(&mut h, 1000), 0.0);
+        // the host slept for a second: no jump, and up to speed in another
+        let input: [fn(&mut Overlay); 8] = [
+            |o| _ = o.pointer_moved(601.0, 300.0),
+            |o| _ = o.pointer_button(2, true, 600.0, 300.0),
+            |o| _ = o.wheel(1.0),
+            |o| _ = o.key(key::DOWN, true, false),
+            |o| _ = o.pad(1, 0, 0, 32000),
+            |o| _ = o.finger_down(1, 1200.0, 300.0),
+            |o| _ = o.finger_moved(1, 1200.0, 301.0),
+            |o| _ = o.finger_up(1, 1200.0, 301.0, true),
+        ];
+        for wake in input {
+            rest(&mut h);
+            let before = h.o.menu.as_ref().unwrap().drift;
+            wake(&mut h.o);
+            assert_eq!(h.o.next_change(), Some(0));
+            h.now += 1000;
+            h.o.tick(h.now);
+            assert!((h.o.menu.as_ref().unwrap().drift - before).rem_euclid(22.0) < 0.1);
+            near(moved(&mut h, 1000), 4.0);
+            near(moved(&mut h, 1000), 8.0);
+        }
+        // opened again they move at once
+        rest(&mut h);
+        h.o.close();
+        h.run(300);
+        h.open();
+        near(moved(&mut h, 1000), 8.0);
     }
 
     #[test]
