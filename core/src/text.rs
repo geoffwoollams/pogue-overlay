@@ -622,11 +622,12 @@ fn rasterise(font: &Font, glyph: u32, size: f32, shift: f32) -> Glyph {
     let stride = width + 2;
     let mut area = vec![0f32; stride * height];
     for &[ax, ay, bx, by] in &outline.lines {
+        let (ax, ay, bx, by) = (ax - x0, ay - y0, bx - x0, by - y0);
+        // (only now: what little one that is almost level rises can be lost in the subtraction)
         if ay == by {
             continue;
         }
         let (direction, ax, ay, bx, by) = if ay < by { (1.0, ax, ay, bx, by) } else { (-1.0, bx, by, ax, ay) };
-        let (ax, ay, bx, by) = (ax - x0, ay - y0, bx - x0, by - y0);
         let slope = (bx - ax) / (by - ay);
         for row in ay as usize..(by.ceil() as usize).min(height) {
             let (top, bottom) = (ay.max(row as f32), by.min(row as f32 + 1.0));
@@ -825,6 +826,22 @@ mod tests {
             let exact = area(400.0, 0.0);
             for (size, shift) in [(20.0, 0.0), (20.0, 0.75), (33.0, 0.5), (90.0, 0.25)] {
                 assert!((area(size, shift) / exact - 1.0).abs() < 0.03, "{c} at {size}+{shift}");
+            }
+        }
+    }
+
+    /// Curves that are almost level, of which Chinese characters have many, at sizes between whole ones.
+    #[test]
+    fn almost_level_lines_fill_nothing() {
+        let f = fonts("zh-CN");
+        for face in &f.faces {
+            for c in "创玩".chars() {
+                let Some(glyph) = face.font.charmap().map_unicode(c) else { continue };
+                for tenth in 100..600 {
+                    let g = rasterise(&face.font, glyph.to_u32(), tenth as f32 / 10.0, 0.0);
+                    let full = g.coverage.chunks_exact(g.width as usize).any(|row| row.iter().all(|&c| c == 255));
+                    assert!(!full, "{c} at {tenth}/10");
+                }
             }
         }
     }
