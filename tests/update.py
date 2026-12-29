@@ -2,8 +2,10 @@
 """Tests update/ with a runner made for it and a GitHub made up here: a proxy on this computer that is every https address there is,
 with a certificate only these programs are told of. Nothing goes to the network, and all files are in a folder of its own.
 usage: tests/update.py [WORD...]                      only the checks with one of these words in their name
-       tests/update.py --runner NAME PROGRAM FOLDER   a real runner, built as an older release: FOLDER is as in its release, and PROGRAM
-                                                      where it is in that. A copy of it is updated to a release made up here"""
+       tests/update.py --runner NAME PROGRAM FOLDER [SUMS]
+                                                      a real runner, built as an older release: FOLDER is as in its release, and PROGRAM
+                                                      where it is in that; SUMS is the file with its checksums. A copy of it is updated to a
+                                                      release made up here"""
 import hashlib, http.server, io, os, random, shutil, signal, socketserver, ssl, subprocess, sys, tarfile, tempfile, threading, time
 from pathlib import Path
 
@@ -12,6 +14,7 @@ WORK = Path(tempfile.mkdtemp(prefix="pogue-update-test-"))
 ARCH = "aarch64" if os.uname().machine == "aarch64" else "x86_64"
 FILE = f"try-pogue-{ARCH}.tar.xz"
 REPO = "/geoffwoollams/try-pogue/releases"
+LIST = "SHA256SUMS"
 FILES = "https://release-assets.githubusercontent.com/"
 run = lambda *a, **k: subprocess.run([str(x) for x in a], check=True, **k)
 
@@ -102,7 +105,7 @@ def release(version, data, sums=None, latest=True):
         answers.clear(); chunks.clear()
         answers[f"{base}/latest"] = leads(f"{base}/tag/{version}")
     if sums is None: sums = f"{'0' * 64}  try-pogue-source.tar.xz\n{hashlib.sha256(data).hexdigest()}  {FILE}\n".encode()
-    for name, what in ("SHA256SUMS", sums), (FILE, data):
+    for name, what in (LIST, sums), (FILE, data):
         answers[f"{base}/download/{version}/{name}"] = leads(f"{FILES}{version}/{name}?sig=a%2Fb&x=1")
         answers[f"{FILES}{version}/{name}?sig=a%2Fb&x=1"] = 200, {}, what
 ARCHIVE = lambda version: f"{FILES}{version}/{FILE}?sig=a%2Fb&x=1"
@@ -271,12 +274,25 @@ def the_players_files():
     stays(folder, "didn't come with try-pogue: mods.")
 
 @check
+def files_with_other_times():
+    release("try-pogue3", archive("try-pogue3")); folder = place()
+    for name in ("only-in-try-pogue2", "mods/link"): os.utime(folder / name, (1e9, 1e9), follow_symlinks=False)
+    stays(folder, "didn't come with try-pogue: only-in-try-pogue2.")
+    for no in "", "only-in-try-pogue\n", "x/only-in-try-pogue2\n", "only-in-try-pogue2/x": (folder / "files").write_text(no); os.utime(folder / "files", (0, 0)); stays(folder, "didn't come with try-pogue: only-in-try-pogue2.")
+    (folder / "mods/__pycache__").mkdir(); (folder / "mods/__pycache__/a.cpython-314.pyc").write_text("x")
+    for names in "only-in-try-pogue2", "LICENSE\nonly-in-try-pogue2\nmods/link\n":
+        (folder / "files").write_text(names); os.utime(folder / "files", (0, 0)); (folder / "mine").write_text("x"); stays(folder, "didn't come with try-pogue: mine."); (folder / "mine").unlink()
+    (folder / "mods/__pycache__/notes.txt").write_text("x"); stays(folder, "mods/__pycache__/notes.txt"); (folder / "mods/__pycache__/notes.txt").unlink()
+    says(update(folder), 0, "is now try-pogue3"); is_("dropped", (folder / "only-in-try-pogue2").exists(), False)
+
+@check
 def not_for_it_to_update():
     release("try-pogue3", archive("try-pogue3"))
     folder = place(folder=".local/share/pogue/try/runtime"); stays(folder, "this one belongs to Pogue, which updates it")
     folder = place(folder="elsewhere/runtime"); (folder.parent / "installed.json").write_text("{}"); stays(folder, "this one belongs to Pogue")
     folder = place(folder=".local/share/pogue/runners/try"); stays(folder, "this one belongs to Pogue")
     folder = place(folder="tagged"); (folder / "INSTALLED_TAG").write_text("x"); stays(folder, "this one belongs to Pogue")
+    folder = place(folder=".local/share/wine-pogue/try"); (folder / ".release").write_text("x"); stays(folder, "this one belongs to wine-pogue, which updates it")
     is_("asked", asked, [])
     folder = place(folder="renamed"); (folder / "try-pogue").rename(folder / "try"); stays(folder, "isn't as it was in the release", name="try")
     is_("asked", asked, [])
@@ -421,8 +437,9 @@ def with_wget():
     answers[ARCHIVE("try-pogue3")] = 200, {}, data[:1000]; r = update(folder, **e); is_(f"damaged: {r.stderr}", (r.returncode, "damaged" in r.stderr), (1, True)); clean(folder)
     release("try-pogue3", data); r = update(folder, **e); is_(f"with wget: {r.stderr}", (r.returncode, "is now try-pogue3" in r.stderr), (0, True)); clean(folder)
 
-def a_real_runner(name, where, given):
-    global REPO, FILE
+def a_real_runner(name, where, given, sums="SHA256SUMS"):
+    global REPO, FILE, LIST
+    LIST = sums
     REPO, FILE, tag = f"/geoffwoollams/{name}/releases", f"{name}-{ARCH}.tar.xz", f"{name}999"
     folder = HOME / "my runners: 1" / name
     shutil.copytree(given, folder, symlinks=True)
@@ -445,7 +462,7 @@ def a_real_runner(name, where, given):
     print(err, end="")
 
 if sys.argv[1:2] == ["--runner"]:
-    real = sys.argv[2:]; checks[:] = [lambda: a_real_runner(real[0], real[1], real[2])]; checks[0].__name__ = real[0]; del sys.argv[1:]
+    real = sys.argv[2:]; checks[:] = [lambda: a_real_runner(*real)]; checks[0].__name__ = real[0]; del sys.argv[1:]
 try:
     for c in checks:
         if sys.argv[1:] and not any(w in c.__name__ for w in sys.argv[1:]): continue
