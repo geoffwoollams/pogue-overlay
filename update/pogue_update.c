@@ -516,7 +516,7 @@ static bool replace(const Work *w, const PogueUpdate *u, const char *program, co
     if (!get(w, u, program, tag, new)) return false;
     Walk found = {.top = w->folder, .other = new};
     if (!walk(&found, "", 0, is_ours))
-        return FAIL(w, "%s has something in it that didn't come with %s: %s. Nothing was changed: give %s a folder of its own first", w->folder, w->name, found.found, w->name);
+        return FAIL(w, "%s has something in it that didn't come with %s: %s. Nothing was changed. Move it out of there, then update again", w->folder, w->name, found.found);
     put(own, sizeof own, "%s/%s", w->folder, program);
     if (is_running(w, own)) return FAIL(w, "%s is running: close it first", w->name);
     size_t length = strlen(w->folder);

@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """Tests update/ with a runner made for it and a GitHub made up here: a proxy on this computer that is every https address there is,
 with a certificate only these programs are told of. Nothing goes to the network, and all files are in a folder of its own.
-usage: tests/update.py [WORD...]     only the checks with one of these words in their name"""
+usage: tests/update.py [WORD...]                      only the checks with one of these words in their name
+       tests/update.py --runner NAME PROGRAM FOLDER   a real runner, built as an older release: FOLDER is as in its release, and PROGRAM
+                                                      where it is in that. A copy of it is updated to a release made up here"""
 import hashlib, http.server, io, os, random, shutil, signal, socketserver, ssl, subprocess, sys, tarfile, tempfile, threading, time
 from pathlib import Path
 
@@ -263,7 +265,7 @@ def the_players_files():
     folder = place()
     for name in "holiday.jpg", "mods/mine/mod.txt", ".hidden":
         (folder / name).parent.mkdir(exist_ok=True); (folder / name).write_text("mine")
-        stays(folder, f"has something in it that didn't come with try-pogue: {name}.")
+        stays(folder, f"has something in it that didn't come with try-pogue: {name}. Nothing was changed. Move it out of there, then update again")
         (folder / name).unlink()
     (folder / "mods").rename(folder.parent / "mods"); (folder / "mods").symlink_to("../mods")
     stays(folder, "didn't come with try-pogue: mods.")
@@ -419,6 +421,31 @@ def with_wget():
     answers[ARCHIVE("try-pogue3")] = 200, {}, data[:1000]; r = update(folder, **e); is_(f"damaged: {r.stderr}", (r.returncode, "damaged" in r.stderr), (1, True)); clean(folder)
     release("try-pogue3", data); r = update(folder, **e); is_(f"with wget: {r.stderr}", (r.returncode, "is now try-pogue3" in r.stderr), (0, True)); clean(folder)
 
+def a_real_runner(name, where, given):
+    global REPO, FILE
+    REPO, FILE, tag = f"/geoffwoollams/{name}/releases", f"{name}-{ARCH}.tar.xz", f"{name}999"
+    folder = HOME / "my runners: 1" / name
+    shutil.copytree(given, folder, symlinks=True)
+    kept = HOME / f".local/share/pogue/runnerdata/{name}"; kept.mkdir(parents=True); (kept / "save").write_text("mine")
+    old = state(folder); new = {**old, where: program(tag, where)}
+    data = archive(tag, lambda files: (files.clear(), files.update(new)), where=where)
+    (WORK / "run").mkdir(mode=0o700)
+    def go(*args):
+        r = subprocess.run([folder / where, *args], capture_output=True, text=True, timeout=100, env=env(XDG_RUNTIME_DIR=WORK / "run", DISPLAY=None))
+        return r.returncode, r.stdout, r.stderr
+    release(tag, data[:-9] + bytes(9), sums=f"{hashlib.sha256(data).hexdigest()}  {FILE}\n".encode())
+    is_("a damaged one", go("update"), (1, "", f"{name}: downloading {tag}\n{name}: the download is damaged, so nothing was changed: try again later\n"))
+    is_("the old one", state(folder) == old, True)
+    (folder / "holiday.jpg").write_text("mine"); release(tag, data); code, _, err = go("update")
+    is_("with a file of the player's", (code, "Move it out of there, then update again" in err), (1, True)); (folder / "holiday.jpg").unlink()
+    is_("the old one", state(folder) == old, True)
+    version = go("version")[1].split(); code, out, err = go("update")
+    is_(f"says {err!r}", (code, out, err.endswith(f" is now {tag}\n"), err.split(" is now ")[0].split()[-1] in version), (0, "", True, True))
+    is_("the new one", state(folder) == new, True); is_("a save", (kept / "save").read_text(), "mine"); clean(folder)
+    print(err, end="")
+
+if sys.argv[1:2] == ["--runner"]:
+    real = sys.argv[2:]; checks[:] = [lambda: a_real_runner(real[0], real[1], real[2])]; checks[0].__name__ = real[0]; del sys.argv[1:]
 try:
     for c in checks:
         if sys.argv[1:] and not any(w in c.__name__ for w in sys.argv[1:]): continue
