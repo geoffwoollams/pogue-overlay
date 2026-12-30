@@ -55,6 +55,7 @@ def archive(version, change=lambda files: None, more=(), where="try-pogue", top=
 
 # ---- GitHub
 answers, asked, chunks = {}, [], {}
+waits, stops = {}, {}     # seconds before an answer; how much of a file comes before nothing more does
 class Answer(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
     def log_message(self, *a): pass
@@ -62,12 +63,14 @@ class Answer(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         url = f"https://{self.host}{self.path}"
         asked.append(url if self.command == "GET" else f"HEAD {url}")
+        time.sleep(waits.get(url, 0))
         status, heads, body = answers.get(url, (404, {}, b"Not Found"))
         self.send_response(status)
         for k, v in heads.items(): self.send_header(k, v)
         if "Content-Length" not in heads and "Transfer-Encoding" not in heads: self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         if self.command == "HEAD": return
+        if url in stops: self.wfile.write(body[:stops[url]]); self.wfile.flush(); time.sleep(100)
         size, wait = chunks.get(url, (1 << 20, 0))
         try:
             if "Transfer-Encoding" in heads:
@@ -114,7 +117,7 @@ def release(version, data, sums=None, latest=True, deltas={}):
     """GitHub has this release. `deltas`: by the release each is from."""
     base = f"https://github.com{REPO}"
     if latest:
-        answers.clear(); chunks.clear()
+        answers.clear(); chunks.clear(); waits.clear(); stops.clear()
         answers[f"{base}/latest"] = leads(f"{base}/tag/{version}")
     if sums is None: sums = f"{'0' * 64}  try-pogue-source.tar.xz\n{hashlib.sha256(data).hexdigest()}  {FILE}\n".encode()
     if deltas: sums += contents_line(data).encode()
@@ -495,7 +498,7 @@ def without_delta(folder, why, old, **k):
 def delta_of_one_step():
     a, b, d = pair(big=1 << 20); release("try-pogue3", b, deltas={"try-pogue2": d}); folder = place(data=a)
     r = with_delta(folder, "try-pogue2 is now try-pogue3")
-    is_("says", r.stderr.splitlines()[0], "try-pogue: downloading what changed from try-pogue2 to try-pogue3")
+    is_("says", r.stderr.splitlines()[:2], ["try-pogue: looking for the newest release", "try-pogue: downloading what changed from try-pogue2 to try-pogue3"])
     is_("times", {p.lstat().st_mtime for p in folder.rglob("*") if p.is_file()}, {0})
     base = f"https://github.com{REPO}"
     is_("asked", asked, [f"{base}/latest", f"{base}/download/try-pogue3/SHA256SUMS", SUMS("try-pogue3"), f"HEAD {base}/download/try-pogue3/{FILE}", "HEAD " + ARCHIVE("try-pogue3"),
@@ -670,11 +673,40 @@ def ended_by_force_with_a_delta():
         clean(folder) if "is now" in r.stderr else shutil.rmtree(folder.parent / ".force.update", ignore_errors=True)
     is_("both were seen, and things left over", (seen[0] > 0, left > 0), (True, True))
 
+def only_wget():
+    path = WORK / "wget only"; path.mkdir(); [(path / t).symlink_to(shutil.which(t)) for t in ("tar", "xz", "sha256sum")]
+    (path / "wget").write_text(f'#!/bin/sh\nexec {shutil.which("wget")} --ca-certificate={WORK}/ca "$@"\n'); (path / "wget").chmod(0o755); return {"env": {"PATH": path}}
+def silence(tool, where):
+    """GitHub takes the connection, and then nothing comes. All of the release is downloaded, soon, and it is said in one line."""
+    if not shutil.which(tool): print(f"        skipped: no {tool}"); return
+    e = only_wget() if tool == "wget" else {}; tags = [f"try-pogue{i}" for i in (2, 3, 4)]; all_ = [archive(t, big=1 << 20) for t in tags]; ds = [make_delta(tags[i], tags[i + 1], all_[i], all_[i + 1]) for i in (0, 1)]
+    release(tags[2], all_[2], deltas={tags[1]: ds[1]}); release(tags[1], all_[1], latest=False, deltas={tags[0]: ds[0]}); folder = place(data=all_[0])
+    first, second = DELTAS(tags[0], tags[1]), DELTAS(tags[1], tags[2]); least, most, line = 9, 14, "what changed since try-pogue2 can't be used, so all of try-pogue4 is downloaded (GitHub "
+    if where == "list": waits[SUMS(tags[1])] = 100; line = "GitHub doesn't say what changed since try-pogue2, so all of try-pogue4 is downloaded"
+    if where == "size": waits[second] = 100
+    if where == "both": waits[SUMS(tags[1])] = 6; waits[second] = 100     # ten seconds for all of them
+    if where == "delta": stops[second] = 100
+    if where == "start": stops[second] = 0
+    if where == "slow": chunks[first] = max(1, len(ds[0]) // 5), 3; least, most, line = 12, 40, "downloading what changed from try-pogue2 to try-pogue4"
+    t = time.time(); r = update(folder, **e); t = time.time() - t; says(r, 0, "is now try-pogue4"); says(r, 0, line)
+    is_(f"it takes {t:.1f} s", least <= t <= most, True); lines = r.stderr.splitlines()
+    is_(f"only its own lines: {r.stderr!r}", [l for l in lines if not l.startswith("try-pogue: ")], []); is_("one about that", sum("GitHub" in l for l in lines), int(where != "slow"))
+    is_("all of it", [tags[2], FILE] in downloads(), where != "slow"); is_("the same", state(folder) == state(place(folder="whole", data=all_[2])), True); clean(folder)
+for tool in "curl", "wget":
+    for where in "list", "size", "both", "start", "delta", "slow":
+        def one(tool=tool, where=where): silence(tool, where)
+        one.__name__ = f"silence_{where}_{tool}"; check(one)
+
+@check
+def newest_release_from_nobody():
+    """What there is no other way for is waited for longer, and is said first."""
+    folder = place(); release("try-pogue3", archive("try-pogue3")); waits[f"https://github.com{REPO}/latest"] = 4; p = subprocess.Popen([folder / "try-pogue", "update"], stderr=subprocess.PIPE, text=True, env=env())
+    t = time.time(); is_("says at once", p.stderr.readline(), "try-pogue: looking for the newest release\n"); is_("before the answer", time.time() - t < 3, True); is_("then", "is now try-pogue3" in p.communicate(timeout=60)[1], True)
+
 @check
 def delta_with_wget():
     if not shutil.which("wget"): print("        skipped: no wget"); return
-    path = WORK / "wget only"; path.mkdir(); [(path / t).symlink_to(shutil.which(t)) for t in ("tar", "xz", "sha256sum")]
-    (path / "wget").write_text(f'#!/bin/sh\nexec {shutil.which("wget")} --ca-certificate={WORK}/ca "$@"\n'); (path / "wget").chmod(0o755); e = {"env": {"PATH": path}}
+    e = only_wget()
     a, b, d = pair(big=1 << 20); folder = place(data=a); release("try-pogue3", b, deltas={"try-pogue2": d}); with_delta(folder, "is now try-pogue3", **e)
     shutil.rmtree(folder); folder = place(folder="again", data=a); at = DELTAS("try-pogue2", "try-pogue3")
     answers[at] = 404, {}, b"no"; r = update(folder, **e); says(r, 0, "is now try-pogue3"); says(r, 0, "downloaded (GitHub doesn't have it"); shutil.rmtree(folder); folder = place(folder="more", data=a)
@@ -774,6 +806,15 @@ def releasing_with_other_names():
     fails(*releases(files, "v0.9.8", args=("try",)), "v0.9.9 is on GitHub already, and v0.9.8 isn't newer")
 
 @check
+def looking_before_a_release():
+    def look(folder=HERE / "../update", path=None): r = subprocess.run([folder / "release_deltas.py", "--check"], capture_output=True, text=True, env=env(PATH=path) if path else env()); return r.returncode, r.stdout, r.stderr
+    is_("all is there", look(), (0, "", "")); real = {t: shutil.which(t) for t in ("curl", "cc", "zstd", "xz", "tar", "sha256sum", "env", "python3")}
+    for without in "curl", "cc", "zstd", "xz":
+        path = Path(tempfile.mkdtemp(dir=WORK)); [(path / t).symlink_to(at) for t, at in real.items() if t != without]; is_(f"no {without}", look(path=path), (1, "", f"release_deltas.py: install {without} first: the deltas are made with it\n"))
+    for without in "make_delta.py", "apply_delta.c", "pogue_update.c", "pogue_update.h", "zstddeclib.c":
+        to = WORK / f"without {without}"; shutil.copytree(HERE / "../update", to); (to / without).unlink(); is_(f"no {without}", look(to), (1, "", f"release_deltas.py: {to} is too old: it has no {without}\n"))
+
+@check
 def releasing_goes_wrong():
     a, b = archive("try-pogue2"), archive("try-pogue3"); base = f"{FILES}try-pogue2/"; files = {FILE: b}
     def github(): on_github(("try-pogue2", {FILE: a}))
@@ -857,7 +898,7 @@ def a_real_runner(name, where, given, sums="SHA256SUMS"):
         r = subprocess.run([folder / where, *args], capture_output=True, text=True, timeout=100, env=env(XDG_RUNTIME_DIR=WORK / "run", DISPLAY=None))
         return r.returncode, r.stdout, r.stderr
     release(tag, data[:-9] + bytes(9), sums=f"{hashlib.sha256(data).hexdigest()}  {FILE}\n".encode())
-    is_("a damaged one", go("update"), (1, "", f"{name}: downloading {tag}\n{name}: the download is damaged, so nothing was changed: try again later\n"))
+    is_("a damaged one", go("update"), (1, "", f"{name}: looking for the newest release\n{name}: downloading {tag}\n{name}: the download is damaged, so nothing was changed: try again later\n"))
     is_("the old one", state(folder) == old, True)
     (folder / "holiday.jpg").write_text("mine"); release(tag, data); code, _, err = go("update")
     is_("with a file of the player's", (code, "Move it out of there, then update again" in err), (1, True)); (folder / "holiday.jpg").unlink()

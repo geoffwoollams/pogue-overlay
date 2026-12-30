@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """For a release that is about to be published: makes the deltas from the release before it, tries them, and writes SHA256SUMS.
 usage: update/release_deltas.py REPOSITORY TAG FOLDER FILE[=OLD-NAME]... [--only [NAME...]] [--list LIST] [--dist FOLDER]
+       update/release_deltas.py --check        only looks whether all that this needs is there: for the start of a release script
 FOLDER has the files of the new release TAG of github.com/geoffwoollams/REPOSITORY; FILE is one that is updated by a delta, and OLD-NAME
 what it was called in the release before. That release is the newest one on GitHub; its files are taken from DIST/<its tag>/ if they are
 the published ones, else downloaded (DIST: the folder that FOLDER is in, or FOLDER itself if it isn't called TAG).
@@ -149,7 +150,14 @@ def work_on(a, files, work, made):
     if a.list: a.list.write_text(with_contents(a.list, files, sums, contents))
     part.replace(a.folder / "SHA256SUMS")
 
+def look():
+    files = [f for f in ("make_delta.py", "apply_delta.c", "pogue_update.c", "pogue_update.h", "zstddeclib.c") if not (HERE / f).is_file()]
+    programs = [p for p in ("curl", "cc", "zstd", "xz", "tar", "sha256sum") if not shutil.which(p)]
+    if files: raise Wrong(f"{HERE} is too old: it has no {', '.join(files)}")
+    if programs: raise Wrong(f"install {', '.join(programs)} first: the deltas are made with it")
+
 def main():
+    if sys.argv[1:] == ["--check"]: return look()
     p = argparse.ArgumentParser(usage=__doc__.split("\n", 1)[1])
     p.add_argument("repository"), p.add_argument("tag"), p.add_argument("folder", type=Path), p.add_argument("files", nargs="+")
     p.add_argument("--only", nargs="*"), p.add_argument("--list", type=Path), p.add_argument("--dist", type=Path)
