@@ -107,6 +107,9 @@ server = Server(("127.0.0.1", 0), Proxy)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 
 def leads(to, status=302): return status, {"Location": to}, b""
+def contents_line(data):
+    """What a list says is in this .xz."""
+    return f"#contents {hashlib.sha256(data).hexdigest()} {hashlib.sha256(subprocess.run(['xz', '-dc'], input=data, stdout=subprocess.PIPE, check=True).stdout).hexdigest()}\n"
 def release(version, data, sums=None, latest=True, deltas={}):
     """GitHub has this release. `deltas`: by the release each is from."""
     base = f"https://github.com{REPO}"
@@ -114,7 +117,7 @@ def release(version, data, sums=None, latest=True, deltas={}):
         answers.clear(); chunks.clear()
         answers[f"{base}/latest"] = leads(f"{base}/tag/{version}")
     if sums is None: sums = f"{'0' * 64}  try-pogue-source.tar.xz\n{hashlib.sha256(data).hexdigest()}  {FILE}\n".encode()
-    if deltas: sums += f"{hashlib.sha256(subprocess.run(['xz', '-dc'], input=data, stdout=subprocess.PIPE, check=True).stdout).hexdigest()}  {FILE.removesuffix('.xz')}\n".encode()
+    if deltas: sums += contents_line(data).encode()
     for old, delta in deltas.items(): sums += f"{hashlib.sha256(delta).hexdigest()}  {DELTA(old)}\n".encode()
     for name, what in (LIST, sums), (FILE, data), *((DELTA(old), d) for old, d in deltas.items()):
         answers[f"{base}/download/{version}/{name}"] = leads(f"{FILES}{version}/{name}?sig=a%2Fb&x=1")
@@ -537,12 +540,21 @@ def deltas_of_several_steps():
 @check
 def lists_with_other_deltas():
     a, b, d = pair(big=1 << 20); folder = place(data=a); full = hashlib.sha256(b).hexdigest(); sum = hashlib.sha256(d).hexdigest(); inside = hashlib.sha256(subprocess.run(["xz", "-dc"], input=b, stdout=subprocess.PIPE).stdout).hexdigest()
-    good = f"{full}  {FILE}\n{inside}  {FILE[:-3]}\n"
+    good = f"{full}  {FILE}\n{contents_line(b)}"; is_("the line", contents_line(b), f"#contents {full} {inside}\n")
     def lists(text): release("try-pogue3", b, deltas={"try-pogue2": d}); answers[SUMS("try-pogue3")] = 200, {}, text.encode()
     for name in DELTA("try-pogue3"), DELTA("try-pogue4"), DELTA("try-pogue1"), DELTA("nightly"), DELTA("../x-pogue2"), DELTA("a b-pogue2"), DELTA(""), f"x{DELTA('try-pogue2')}", DELTA("try-pogue2") + ".sig":
         lists(good + f"{sum}  {name}\n"); without_delta(folder, None, a)
     lists(f"{full}  {FILE}\n{sum}  {DELTA('try-pogue2')}\n"); without_delta(folder, None, a)     # nothing to check the result with
-    lists(f"{full}  {FILE}\n{'0' * 64}  {FILE[:-3]}\n{sum}  {DELTA('try-pogue2')}\n"); without_delta(folder, "it doesn't make try-pogue3)", a)
+    lists(f"{full}  {FILE}\n#contents {full} {'0' * 64}\n{sum}  {DELTA('try-pogue2')}\n"); without_delta(folder, "it doesn't make try-pogue3)", a)
+    # the line with the checksum of what is in it: as it is said to be, or it is none
+    line, small, other = f"#contents {full} {inside}", f"{sum}  {DELTA('try-pogue2')}\n", f"#contents {'0' * 64} {'1' * 64}"
+    wrongs = [f"{inside}  {FILE[:-3]}", other, f"#contents {inside} {full}", f"#contents {full}", f"#contents {full} ", f"#contents {full} {inside[:-1]}", f"{line}0", f"{line} ", f"{line}\r", f"{line} x", f" {line}", f"# contents {full} {inside}",
+              f"contents {full} {inside}", f"#Contents {full} {inside}", f"##contents {full} {inside}", f"#contents  {full} {inside}", f"#contents {full}  {inside}", f"#contents\t{full} {inside}", f"#contents {full}\t{inside}", f"#contents {full.upper()} {inside}",
+              f"#contents {full} {inside.upper()}", f"#contents {full} {inside[:-1]}g", f"#contents {full} {inside[:30]}\0{inside[31:]}", f"{line[:-1]}\0", f"#contents {FILE} {inside}", f"#{'x' * 1022}{line}", f"{line}\n#contents {full} {'0' * 64}", f"#contents {full} {'0' * 64}\n{line}", f"{line}\n{line}\n#contents {full} {full}"]
+    for wrong in wrongs: lists(f"{full}  {FILE}\n{wrong}\n{small}"); without_delta(folder, None, a)
+    for right in f"{line}\n{line}", f"{other}\n{line}\n# {line}\n#contents {inside} {full}", f"{line}\n{line}0\n#contents {full} x": lists(f"{full}  {FILE}\n{right}\n{small}"); with_delta(place(folder="right", data=a), "is now try-pogue3"); shutil.rmtree(HOME / "right", ignore_errors=True)
+    lists(f"{small}{full}  {FILE}\n{line}"); with_delta(place(folder="last", data=a), "is now try-pogue3")     # without a line end
+    lists(f"{small}{'0' * 64}  {FILE}\n{line}\n"); r = update(folder); is_(f"another file: {r.stderr}", (r.returncode, "what changed" in r.stderr), (1, False))
     lists(good + f"{sum}  {DELTA('try-pogue1')}\n{sum} *{DELTA('try-pogue2')}\n{'0' * 64}  {DELTA('nightly')}\n"); with_delta(folder, "is now try-pogue3")
     # a build of one's own isn't a release
     folder = place(folder="own", data=archive("try-pogue2-5-g0123abc", big=1 << 20)); lists(good + f"{sum}  {DELTA('try-pogue2')}\n"); asked.clear(); says(update(folder), 0, "is now try-pogue3"); is_("all of it", ["try-pogue3", FILE] in downloads(), True)
@@ -716,7 +728,13 @@ def releases(files, tag="try-pogue3", kept=(), args=(FILE,), folder=None, **more
     for old, name, data in kept: (dist / old).mkdir(exist_ok=True); (dist / old / name).write_bytes(data)
     r = subprocess.run([sys.executable, HERE / "../update/release_deltas.py", "try-pogue", tag, out, *args], capture_output=True, text=True, env=env(TMPDIR=os.environ.get("TMPDIR"), **more), timeout=100)
     return r, out
-def list_of(out): return {n: s for s, n in (l.split("  ") for l in (out / "SHA256SUMS").read_text().splitlines())}
+def list_of(out):
+    """The files in it, and by "#" and a file's name what is in that. The files are all there, and as it says."""
+    is_("sha256sum -c", subprocess.run(["sha256sum", "-c", "--quiet", "--strict", "SHA256SUMS"], cwd=out, capture_output=True, text=True).stderr, "")
+    lines = (out / "SHA256SUMS").read_text().splitlines(); sums = {n: s for s, n in (l.split("  ") for l in lines if l[0] != "#")}
+    for l in lines:
+        if l[0] == "#": word, file, inside = l.split(" "); is_("the line", word, "#contents"); sums |= {f"#{n}": inside for n, s in list(sums.items()) if s == file}
+    return sums
 def fails(r, out, text):
     is_(f"fails: {r.stdout} {r.stderr}", (r.returncode, text in r.stderr), (1, True)); is_("nothing to publish", [p.name for p in out.iterdir() if p.name[0] == "." or p.name == "SHA256SUMS" or p.name.endswith(".delta")], [])
 sum_of = lambda data: hashlib.sha256(data).hexdigest()
@@ -729,7 +747,7 @@ def releasing():
     for kept, fetched, said in ([("try-pogue2", FILE, a)], False, ""), ([("try-pogue2", "other-name.tar.xz", a)], False, ""), ([], True, "downloading"), ([("try-pogue2", FILE, a[:-1] + b"x")], True, "isn't the one that was published"), ([("try-pogue2", FILE, b"")], True, "isn't the one"):
         asked.clear(); r, out = releases(files, kept=kept); is_(f"works: {r.stdout} {r.stderr}", (r.returncode, said in r.stdout), (0, True)); d = (out / DELTA("try-pogue2")).read_bytes()
         is_("downloaded", f"https://github.com{REPO}/download/try-pogue2/{FILE}" in asked, fetched); is_("files", sorted(p.name for p in out.iterdir()), sorted([*files, DELTA("try-pogue2"), "SHA256SUMS"]))
-        is_("the list", list_of(out), {FILE: sum_of(b), FILE[:-3]: sum_of(unxz(b)), "try-pogue-source.tar.xz": sum_of(b"source"), "libraries.tar": sum_of(b"more"), DELTA("try-pogue2"): sum_of(d)})
+        is_("the list", list_of(out), {FILE: sum_of(b), f"#{FILE}": sum_of(unxz(b)), "try-pogue-source.tar.xz": sum_of(b"source"), "libraries.tar": sum_of(b"more"), DELTA("try-pogue2"): sum_of(d)})
     # a player gets that
     release("try-pogue3", b, (out / "SHA256SUMS").read_bytes(), deltas={"try-pogue2": d}); with_delta(place(data=a), "try-pogue2 is now try-pogue3")
     # nothing changed in it
@@ -739,19 +757,19 @@ def releasing():
 def releasing_the_first_one():
     b = archive("try-pogue3")
     for there in [], [("try-pogue3", {FILE: b})], [("try-pogue2", {FILE: b}, True)]:
-        on_github(*there); r, out = releases({FILE: b}); is_(f"works: {r.stderr}", (r.returncode, r.stdout), (0, "try-pogue has no release before try-pogue3: no deltas\n")); is_("the list", list_of(out), {FILE: sum_of(b), FILE[:-3]: sum_of(unxz(b))})
+        on_github(*there); r, out = releases({FILE: b}); is_(f"works: {r.stderr}", (r.returncode, r.stdout), (0, "try-pogue has no release before try-pogue3: no deltas\n")); is_("the list", list_of(out), {FILE: sum_of(b), f"#{FILE}": sum_of(unxz(b))})
 
 @check
 def releasing_with_other_names():
     a, b = archive("try-pogue2"), archive("try-pogue3"); on_github(("v0.1.0", {"runner.tar.xz": a})); d = DELTA("v0.1.0")
-    r, out = releases({FILE: b}); is_(f"not told: {r.stderr}", (r.returncode, f"NOTE: v0.1.0 has no {FILE}, so there is no delta" in r.stdout, sorted(list_of(out))), (0, True, sorted([FILE, FILE[:-3]])))
-    r, out = releases({FILE: b}, args=(f"{FILE}=runner.tar.xz",)); is_(f"told: {r.stderr}", (r.returncode, sorted(list_of(out))), (0, sorted([FILE, FILE[:-3], d])))
+    r, out = releases({FILE: b}); is_(f"not told: {r.stderr}", (r.returncode, f"NOTE: v0.1.0 has no {FILE}, so there is no delta" in r.stdout, sorted(list_of(out))), (0, True, sorted([FILE, f"#{FILE}"])))
+    r, out = releases({FILE: b}, args=(f"{FILE}=runner.tar.xz",)); is_(f"told: {r.stderr}", (r.returncode, sorted(list_of(out))), (0, sorted([FILE, f"#{FILE}", d])))
     fails(*releases({FILE: b}, args=(f"{FILE}=wrong.tar.xz",)), "v0.1.0 has no wrong.tar.xz")
     # a program that isn't packed, with others in its folder, and the same one packed
     one, two = random.Random(1).randbytes(90000), random.Random(1).randbytes(90000) + b"new"; packed = subprocess.run(["xz", "-c"], input=two, stdout=subprocess.PIPE).stdout
     on_github(("v0.9.9", {"try": one, "SHA256SUMS": b"x", "try.sha256": f"{sum_of(one)}  try\n".encode()})); files = {"try": two, "try.xz": packed, "try.sha256": b"x", "of-an-older-one": b"x"}
     r, out = releases(files, "v0.10.0", args=("try", "--only", "try.xz"), folder="dist"); is_(f"works: {r.stderr}", r.returncode, 0)
-    is_("the list", list_of(out), {"try": sum_of(two), "try.xz": sum_of(packed), "try.from-v0.9.9.delta": sum_of((out / "try.from-v0.9.9.delta").read_bytes())}); is_("small", (out / "try.from-v0.9.9.delta").stat().st_size < 400, True)
+    is_("the list", list_of(out), {"try": sum_of(two), "try.xz": sum_of(packed), "#try.xz": sum_of(two), "try.from-v0.9.9.delta": sum_of((out / "try.from-v0.9.9.delta").read_bytes())}); is_("small", (out / "try.from-v0.9.9.delta").stat().st_size < 400, True)
     fails(*releases({**files, "try": two + b"x"}, "v0.10.0", args=("try", "--only", "try.xz"), folder="dist"), "try.xz isn't the same as try")
     fails(*releases(files, "v0.9.8", args=("try",)), "v0.9.9 is on GitHub already, and v0.9.8 isn't newer")
 
@@ -772,6 +790,21 @@ def releasing_goes_wrong():
     fails(*releases(files, PATH=with_tool("cc", """for last; do out=$prev; prev=$last; done; printf '#!/bin/sh\\nfor i; do case $i in */made) echo x > "$i.0";; esac; done; echo made\\n' > "$out"; chmod +x "$out"
 """)), "doesn't make the new release")
     r, out = releases(files); is_(f"and then it works: {r.stderr}", r.returncode, 0)
+
+@check
+def releasing_with_a_list():
+    a, b, other = archive("try-pogue2"), archive("try-pogue3"), archive("try-pogue3", big=1 << 16); second = FILE.replace("try", "other"); files = {FILE: b, second: other, "plain": b"plain"}
+    entry = lambda name, data, sum=None: f"{name.split('-')[0]} try-pogue3 {sum or sum_of(data)} 0 https://github.com{REPO}/download/try-pogue3/{name}\n"
+    head = f"# a list\n# ---- entries\n\n"; patches = f"patches 1b2f {'5' * 64} 0 https://example.com/patches.zip\n"; list_ = WORK / "downloads.txt"; line = lambda data: f"#contents {sum_of(data)} {sum_of(unxz(data))}\n"
+    def go(text, *args): on_github(("try-pogue2", {FILE: a, second: a, "plain": b"old"})); list_.write_text(text); return releases(files, args=(*args, "--list", list_))
+    text = head + entry(FILE, b) + entry(second, other) + patches
+    r, out = go(text, FILE, second, "plain"); is_(f"works: {r.stderr}", (r.returncode, list_.read_text()), (0, text + line(b) + line(other)))
+    is_("as in SHA256SUMS", (list_of(out)[FILE], list_of(out)[f"#{FILE}"]), tuple(line(b).split()[1:]))
+    # only the files that are updated so, and never an older release's
+    r, out = go(text + line(a), FILE); is_(f"works: {r.stderr}", (r.returncode, list_.read_text()), (0, text + line(b)))
+    on_github(); list_.write_text(text); r, out = releases(files, args=(FILE, "--list", list_)); is_(f"the first one: {r.stderr}", (r.returncode, list_.read_text()), (0, text + line(b)))
+    for wrong in head, head + entry(second, other), head + entry(FILE, a), "# " + entry(FILE, b), head + entry(FILE, b).replace(FILE, "another.tar.xz"):
+        fails(*go(wrong, FILE), f"has no entry with the checksum of {FILE}"); is_("the list is as it was", list_.read_text(), wrong)
 
 def a_real_pair(where, *files):
     """The program made for this test goes to PROGRAM's place, and that beside it, so that the delta has the real ones to do."""

@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """For a release that is about to be published: makes the deltas from the release before it, tries them, and writes SHA256SUMS.
-usage: update/release_deltas.py REPOSITORY TAG FOLDER FILE[=OLD-NAME]... [--only [NAME...]] [--dist FOLDER]
+usage: update/release_deltas.py REPOSITORY TAG FOLDER FILE[=OLD-NAME]... [--only [NAME...]] [--list LIST] [--dist FOLDER]
 FOLDER has the files of the new release TAG of github.com/geoffwoollams/REPOSITORY; FILE is one that is updated by a delta, and OLD-NAME
 what it was called in the release before. That release is the newest one on GitHub; its files are taken from DIST/<its tag>/ if they are
 the published ones, else downloaded (DIST: the folder that FOLDER is in, or FOLDER itself if it isn't called TAG).
 SHA256SUMS gets everything in FOLDER but *.sha256 and *.md; with --only the FILEs, their deltas and each NAME. For every FILE.xz it also
-has the checksum of what is in it, under the name without .xz: check it with sha256sum -c --ignore-missing.
-If anything goes wrong there is neither a SHA256SUMS nor a delta. It needs curl, cc, zstd, xz and tar."""
+has a line with the checksum of what is in it, which sha256sum -c passes over: #contents SHA256 SHA256-OF-WHAT-IS-IN-IT
+LIST is the downloads list with the new release's entries (NAME VERSION SHA256 MIN ADDRESS...), which must have one for each FILE.xz. It
+gets the same lines at its end.
+If anything goes wrong there is neither a SHA256SUMS nor a delta, and LIST is as it was. It needs curl, cc, zstd, xz and tar."""
 import argparse, hashlib, json, re, shutil, subprocess, sys, tempfile
 from pathlib import Path
 
@@ -94,6 +96,19 @@ def as_a_player(tool, delta, old, new_sum, tags, work):
     run("chmod", "-R", "u+rwX", folder)
     shutil.rmtree(folder)
 
+def line(sums, contents, name): return f"#contents {sums[name]} {contents[name]}"
+
+def with_contents(list_, files, sums, contents):
+    """The downloads list, with a line for what is in each .xz of this release."""
+    lines = [l for l in list_.read_text().splitlines() if l.split()[:1] != ["#contents"]]
+    entries = [l.split() for l in lines if not l.startswith("#")]
+    for name in files:
+        if not name.endswith(".xz"): continue
+        if not any(len(e) > 4 and e[2] == sums[name] and any(x.endswith(f"/{name}") for x in e[4:]) for e in entries):
+            raise Wrong(f"{list_} has no entry with the checksum of {name}")
+        lines.append(line(sums, contents, name))
+    return "\n".join(lines) + "\n"
+
 def work_on(a, files, work, made):
     for name in files:
         if not (a.folder / name).is_file(): raise Wrong(f"{a.folder} has no {name}")
@@ -117,24 +132,27 @@ def work_on(a, files, work, made):
             shutil.rmtree(work / "published", ignore_errors=True)
     listed = {*files, *(d.name for d in made), *a.only} if a.only is not None else {p.name for p in a.folder.iterdir() if p.is_file() and p.suffix not in (".sha256", ".md")}
     sums = {n: checksum(a.folder / n) for n in sorted(listed)}
-    for name in sorted({*files, *(a.only or ())}):
-        if not name.endswith(".xz"): continue
-        sum = contents.get(name) or inside(a.folder / name)
-        if sums.setdefault(name.removesuffix(".xz"), sum) != sum: raise Wrong(f"{name} isn't the same as {name.removesuffix('.xz')}")
+    packed = [n for n in sorted({*files, *(a.only or ())}) if n.endswith(".xz")]
+    for name in packed:
+        if name not in contents: contents[name] = inside(a.folder / name)
+        plain = name.removesuffix(".xz")
+        if sums.get(plain, contents[name]) != contents[name]: raise Wrong(f"{name} isn't the same as {plain}")
     part = work / "SHA256SUMS"
-    part.write_text("".join(f"{sum}  {name}\n" for name, sum in sums.items()))
-    run("sha256sum", "-c", "--quiet", "--ignore-missing", part, cwd=a.folder)
+    part.write_text("".join(f"{sum}  {name}\n" for name, sum in sums.items()) + "".join(f"{line(sums, contents, n)}\n" for n in packed))
+    run("sha256sum", "-c", "--quiet", "--strict", part, cwd=a.folder)
     # the runners' own look for it in the list (they know no other tags)
     for delta in made:
         if number(release["tag_name"]) is None or number(a.tag) is None: continue
-        found = run(tool, "find", part, delta.name.split(".from-")[0], release["tag_name"], a.tag, stdout=subprocess.PIPE, text=True).split()
-        if found != [release["tag_name"], sums[delta.name]]: raise Wrong(f"a runner doesn't find {delta.name} in SHA256SUMS")
+        name = next(n for n in files if stem(n) == delta.name.split(".from-")[0])
+        found = run(tool, "find", part, stem(name), release["tag_name"], a.tag, sums[name], stdout=subprocess.PIPE, text=True).split()
+        if found != [release["tag_name"], sums[delta.name], contents[name] if name in packed else "-"]: raise Wrong(f"a runner doesn't find {delta.name} in SHA256SUMS")
+    if a.list: a.list.write_text(with_contents(a.list, files, sums, contents))
     part.replace(a.folder / "SHA256SUMS")
 
 def main():
     p = argparse.ArgumentParser(usage=__doc__.split("\n", 1)[1])
     p.add_argument("repository"), p.add_argument("tag"), p.add_argument("folder", type=Path), p.add_argument("files", nargs="+")
-    p.add_argument("--only", nargs="*"), p.add_argument("--dist", type=Path)
+    p.add_argument("--only", nargs="*"), p.add_argument("--list", type=Path), p.add_argument("--dist", type=Path)
     a = p.parse_args()
     a.folder = a.folder.resolve()
     a.dist = a.dist or (a.folder.parent if a.folder.name == a.tag else a.folder)

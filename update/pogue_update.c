@@ -768,20 +768,39 @@ static bool find_step(const char *list, const char *stem, const char *own, Step 
     return step->from[0];
 }
 
+/* The checksum of what is in the .xz with this one, by the list's line "#contents SUM SUM". False if there is none, or two that differ. */
+static bool contents(const char *list, const char sum[65], char inside[65])
+{
+    char line[1024];
+    bool begins = true, same = true;
+    FILE *f = fopen(list, "re");
+    inside[0] = 0;
+    while (f && same && fgets(line, sizeof line, f)) {
+        size_t length = strcspn(line, "\n");
+        bool whole = begins;
+        begins = line[length];
+        line[length] = 0;
+        if (!whole || length != 139 || strncmp(line, "#contents ", 10) || strncmp(line + 10, sum, 64) || line[74] != ' ' || strspn(line + 75, "0123456789abcdef") != 64) continue;
+        same = !inside[0] || !strcmp(inside, line + 75);
+        memcpy(inside, line + 75, 65);
+    }
+    if (f) fclose(f);
+    return same && inside[0];
+}
+
 /* The steps from the release that is here to the newest, the last one first: how many, or 0. In `sum` is the checksum of the newest
  * one's archive, and then of that unpacked by xz. */
 static int find_steps(const Work *w, const PogueUpdate *u, const char *tag, const char *file, char sum[65], Step *steps)
 {
-    char url[URL], list[PATH_MAX], stem[256], contents[256], same[65];
+    char url[URL], list[PATH_MAX], stem[256], same[65];
     if (!is_tag(u->version) || !put(list, sizeof list, "%s/sums", w->beside)) return 0;
     put(stem, sizeof stem, "%s-" ARCH, u->name);
-    put(contents, sizeof contents, "%s.tar", stem);
     for (int i = 0; i < STEPS; i++) {
         put(steps[i].to, TAG, "%s", i ? steps[i - 1].from : tag);
         put(url, sizeof url, OWNER "%s/releases/download/%s/" SUMS, u->name, steps[i].to);
         /* (the newest one's is there, unless this runner's checksums have another name) */
         if ((i || (u->sums && strcmp(u->sums, SUMS))) && !fetch(w, url, list, 65536, false, NULL, NULL)) return 0;
-        if (!i && (!checksum(list, file, same) || strcmp(same, sum) || !checksum(list, contents, sum))) return 0;
+        if (!i && (!checksum(list, file, same) || strcmp(same, sum) || !contents(list, same, sum))) return 0;
         if (!find_step(list, stem, u->version, &steps[i])) return 0;
         if (!strcmp(steps[i].from, u->version)) return i + 1;
     }

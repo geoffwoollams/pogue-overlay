@@ -2,8 +2,8 @@
 """Makes the small file that updates one release to the next: what pogue_update.c and Pogue read.
 usage: update/make_delta.py OLD NEW --from TAG --to TAG --out FOLDER [--sums]
 OLD and NEW are the same file of both releases: NAME.tar.xz, NAME.xz, or any other file, which is taken as it is. It writes
-FOLDER/NAME.from-TAG.delta, once it has made NEW from OLD with it. --sums: also puts the checksum of what is in NEW, unpacked,
-into FOLDER/SHA256SUMS. It needs zstd, xz and tar, and room in FOLDER for both files unpacked, three times."""
+FOLDER/NAME.from-TAG.delta, once it has made NEW from OLD with it. --sums: also puts the checksum of what is in NEW, if that is an
+.xz, into FOLDER/SHA256SUMS: #contents SHA256-OF-NEW SHA256-OF-WHAT-IS-IN-IT. It needs zstd, xz and tar, and room in FOLDER for both files unpacked, three times."""
 import argparse, collections, concurrent.futures, hashlib, mmap, os, re, shutil, subprocess, sys, tarfile, tempfile
 from pathlib import Path
 
@@ -221,9 +221,9 @@ def check(delta, old, new, installed, tags, folder):
     together(without, [fresh[i:i + 200] for i in range(0, len(fresh), 200)])
     together(with_old, [t for t in todo if t[1] != b"d"])
 
-def add_sum(sums, name, sum):
+def add_contents(sums, file, inside):
     lines = sums.read_text().splitlines() if sums.exists() else []
-    lines = [l for l in lines if l.split(None, 1)[-1].lstrip("*") != name] + [f"{sum}  {name}"]
+    lines = [l for l in lines if l.split()[:2] != ["#contents", file]] + [f"#contents {file} {inside}"]
     part = sums.with_name(sums.name + ".part")
     part.write_text("\n".join(lines) + "\n")
     part.replace(sums)
@@ -260,7 +260,7 @@ def main():
             inside = list(installed.iterdir())
             if len(inside) == 1 and inside[0].is_dir(): installed = inside[0]
         check(folder / "delta", old, new, installed, (a.before, a.to), folder)
-        if a.sums and a.new.suffix == ".xz": add_sum(a.out / "SHA256SUMS", contents, checksum(DATA[1]))
+        if a.sums and a.new.suffix == ".xz": add_contents(a.out / "SHA256SUMS", hashlib.sha256(a.new.read_bytes()).hexdigest(), checksum(DATA[1]))
         (folder / "delta").replace(delta)
     finally:
         subprocess.run(["chmod", "-R", "u+rwX", folder])

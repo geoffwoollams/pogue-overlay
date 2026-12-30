@@ -1,5 +1,6 @@
 /* What a runner does with a delta, by itself: release_deltas.py and the tests try deltas with it.
- *     apply_delta find LIST STEM OWN NEWEST                 the release that NEWEST's delta in the checksums LIST is from, and its checksum
+ *     apply_delta find LIST STEM OWN NEWEST SUM             the release that NEWEST's delta in the checksums LIST is from, its checksum, and
+ *                                                           that of what is in the .xz with the checksum SUM, or "-"
  *     apply_delta FROM TO FOLDER BEFORE MADE DELTA...       each is applied to the program's folder, or to the archive BEFORE if that isn't
  *                                                           "-", and makes MADE.NUMBER. A line for each: "made", or why it can't be used */
 #include "pogue_update.c"
@@ -8,9 +9,9 @@ int main(int argc, char **argv)
 {
     char why[WHY], made[PATH_MAX], sum[65];
     Step step;
-    if (argc == 6 && !strcmp(argv[1], "find")) {
+    if (argc == 7 && !strcmp(argv[1], "find")) {
         put(step.to, TAG, "%s", argv[5]);
-        if (find_step(argv[2], argv[3], argv[4], &step)) printf("%s %s\n", step.from, step.sum);
+        if (find_step(argv[2], argv[3], argv[4], &step)) printf("%s %s %s\n", step.from, step.sum, contents(argv[2], argv[6], sum) ? sum : "-");
         return 0;
     }
     if (argc < 7) return 2;
