@@ -271,6 +271,7 @@ def wrong_archives():
         ("can't be unpacked", {"more": [info("../../../outside")]}), ("can't be unpacked", {"more": [info("mods/../../../../outside")]}),
         ("doesn't belong there", {"more": [info("l", tarfile.SYMTYPE, "../x")]}), ("doesn't belong there", {"more": [info("l", tarfile.SYMTYPE, "/etc")]}),
         ("doesn't belong there", {"more": [info("mods/a/l", tarfile.SYMTYPE, "../../x/../..")]}), ("doesn't belong there", {"more": [info("pipe", tarfile.FIFOTYPE)]}),
+        ("doesn't belong there", {"more": [info("mods/a/l", tarfile.SYMTYPE, "../.."), info("mods/a/m", tarfile.SYMTYPE, "l/../..")]}),
         ("", {"more": [info("l", tarfile.SYMTYPE, str(WORK)), info("l/outside")]}), ("can't be unpacked", {"more": [info("l", tarfile.LNKTYPE, "../../../../etc/passwd")]}),
         ("has no try-pogue in it", {"change": drop}), ("doesn't run on this computer", {"change": foreign}),
         ("isn't try-pogue3", {"change": lambda f: f.update({"try-pogue": program("try-pogue4")})}), ("isn't try-pogue3", {"change": lambda f: f.update({"try-pogue": program("try-pogue1")})}),
@@ -278,8 +279,8 @@ def wrong_archives():
         ("has no try-pogue in it", {"change": lambda f: f.update({"try-pogue": "/bin/true"})}),
     ]:
         release("try-pogue3", archive("try-pogue3", **kw)); stays(folder, text); is_("outside", outside.exists(), False)
-    # (tar takes the first / away: it stays inside)
-    release("try-pogue3", archive("try-pogue3", more=[info(str(outside))])); update(folder); is_("outside", outside.exists(), False); clean(folder)
+    # (tar takes the first / away: it stays inside; and a link may end at another)
+    release("try-pogue3", archive("try-pogue3", more=[info(str(outside)), info("mods/a/l", tarfile.SYMTYPE, "../link")])); says(update(folder), 0, "is now try-pogue3"); is_("outside", outside.exists(), False); clean(folder)
 
 @check
 def the_players_files():
